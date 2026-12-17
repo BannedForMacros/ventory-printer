@@ -36,6 +36,13 @@ public sealed class AgentSettings
         }
     }
 
+    /// <summary>
+    /// Otras impresoras de esta PC que el POS puede elegir al imprimir, además
+    /// de <see cref="PrinterName"/> (la principal). Vacía = solo la principal,
+    /// y el POS no muestra selector.
+    /// </summary>
+    public List<string> ImpresorasExtra { get; set; } = new();
+
     /// <summary>Nombre visible de la caja (referencial, sale en /status).</summary>
     public string CajaNombre { get; set; } = "";
 
