@@ -11,6 +11,13 @@ public sealed class ShiftClosurePayload
     [JsonPropertyName("token")]
     public string? Token { get; set; }
 
+    /// <summary>
+    /// Impresora elegida por el cajero en el POS. Vacía = la principal. Debe
+    /// estar habilitada en esta PC (ver SelectorImpresora).
+    /// </summary>
+    [JsonPropertyName("impresora")]
+    public string? Impresora { get; set; }
+
     [JsonPropertyName("negocio")]
     public NegocioInfo? Negocio { get; set; }
 

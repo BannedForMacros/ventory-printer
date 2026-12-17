@@ -22,6 +22,7 @@ public sealed class MainForm : Form
 
     private ComboBox _cbPrinter = null!;
     private Button _btnRefreshPrinters = null!;
+    private CheckedListBox _lstOtrasImpresoras = null!;
     private TextBox _txtCaja = null!;
     private TextBox _txtHost = null!;
     private TextBox _txtToken = null!;
@@ -288,6 +289,21 @@ public sealed class MainForm : Form
         t.Controls.Add(_chkCajonSiempre, 1, 5);
         t.SetColumnSpan(_chkCajonSiempre, 2);
 
+        // Otras impresoras: el cajero las puede elegir desde el POS al imprimir.
+        t.Controls.Add(new Label { Text = "Otras impresoras:", AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Top, Padding = new Padding(0, 4, 0, 0) }, 0, 6);
+        var otras = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, Dock = DockStyle.Fill, Margin = new Padding(0), WrapContents = false };
+        _lstOtrasImpresoras = new CheckedListBox { CheckOnClick = true, Height = 84, Width = 380, IntegralHeight = false };
+        otras.Controls.Add(_lstOtrasImpresoras);
+        otras.Controls.Add(new Label
+        {
+            Text = "Marca las que el cajero podrá elegir al imprimir desde el POS (solo ticketeras).\n" +
+                   "Sin ninguna marcada, todo sale en la impresora principal y el POS no pregunta.",
+            AutoSize = true,
+            ForeColor = Color.DimGray,
+        });
+        t.Controls.Add(otras, 1, 6);
+        t.SetColumnSpan(otras, 2);
+
         gb.Controls.Add(t);
         return gb;
     }
@@ -495,6 +511,7 @@ public sealed class MainForm : Form
         }
 
         _cbPrinter.Text = s.PrinterName;
+        MarcarOtrasImpresoras(s.ImpresorasExtra);
         _txtCaja.Text = s.CajaNombre;
         _txtHost.Text = s.Host;
         _numPort.Value = Math.Clamp(s.Port, 1024, 65535);
@@ -515,16 +532,40 @@ public sealed class MainForm : Form
     private void LoadPrinters()
     {
         var current = _cbPrinter.Text;
+        var marcadas = OtrasImpresorasMarcadas();
         _cbPrinter.Items.Clear();
+        _lstOtrasImpresoras.Items.Clear();
         try
         {
             foreach (var p in PrinterSettings.InstalledPrinters)
+            {
                 _cbPrinter.Items.Add(p!);
+                _lstOtrasImpresoras.Items.Add(p!);
+            }
         }
         catch { /* ignore — el usuario podrá escribirla a mano */ }
+        MarcarOtrasImpresoras(marcadas);
 
         if (!string.IsNullOrEmpty(current)) _cbPrinter.Text = current;
         else if (_cbPrinter.Items.Count > 0) _cbPrinter.SelectedIndex = 0;
+    }
+
+    private List<string> OtrasImpresorasMarcadas() =>
+        _lstOtrasImpresoras.CheckedItems.Cast<object>().Select(o => o.ToString() ?? "").Where(n => n.Length > 0).ToList();
+
+    /// <summary>
+    /// Marca las impresoras guardadas. Si alguna ya no está instalada se agrega
+    /// igual (marcada) para no perderla al guardar: puede estar apagada o en red.
+    /// </summary>
+    private void MarcarOtrasImpresoras(IEnumerable<string> nombres)
+    {
+        foreach (var n in nombres)
+        {
+            var i = _lstOtrasImpresoras.Items.Cast<object>().ToList()
+                .FindIndex(o => string.Equals(o.ToString(), n, StringComparison.OrdinalIgnoreCase));
+            if (i < 0) i = _lstOtrasImpresoras.Items.Add(n);
+            _lstOtrasImpresoras.SetItemChecked(i, true);
+        }
     }
 
     private void ApplyTotal(int total)
@@ -576,6 +617,10 @@ public sealed class MainForm : Form
             var (name, qty, pu, sub) = ComputeColumns((int)_numTotal.Value);
             var s = _settings.Load() ?? new AgentSettings();
             s.PrinterName = printer;
+            // La principal no se repite como «otra».
+            s.ImpresorasExtra = OtrasImpresorasMarcadas()
+                .Where(n => !string.Equals(n, printer, StringComparison.OrdinalIgnoreCase))
+                .ToList();
             s.CajaNombre = _txtCaja.Text.Trim();
             s.Host = host;
             s.Port = (int)_numPort.Value;
@@ -730,6 +775,7 @@ public sealed class MainForm : Form
 
         _cbPrinter.Enabled = !running;
         _btnRefreshPrinters.Enabled = !running;
+        _lstOtrasImpresoras.Enabled = !running;
         _txtCaja.Enabled = !running;
         _txtToken.Enabled = !running;
         _numPort.Enabled = !running;

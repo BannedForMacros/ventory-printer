@@ -216,6 +216,8 @@ public sealed class PrintServer : BackgroundService
             app = "VentoryPrint",
             version = Version,
             impresora = s?.PrinterName ?? "",
+            // Impresoras que el POS puede elegir al imprimir (la principal primero).
+            impresoras = s is null ? new List<string>() : SelectorImpresora.Habilitadas(s),
             caja = s?.CajaNombre ?? "",
             requiereToken = tokens.Count > 0,
             tokensConfigurados = tokens.Count,
@@ -268,6 +270,13 @@ public sealed class PrintServer : BackgroundService
             return;
         }
 
+        var impresora = SelectorImpresora.Elegir(s, ticket.Impresora, out var errorImpresora);
+        if (impresora is null)
+        {
+            await WriteJsonAsync(res, 409, JsonSerializer.Serialize(new { ok = false, error = errorImpresora }));
+            return;
+        }
+
         try
         {
             var bytes = _ticketRenderer.Render(ticket);
@@ -275,10 +284,10 @@ public sealed class PrintServer : BackgroundService
             var numero = ticket.Documento?.Numero ?? "s/n";
 
             for (var i = 0; i < copias; i++)
-                RawPrinterHelper.SendBytesToPrinter(s.PrinterName, bytes, $"Ventory {numero}");
+                RawPrinterHelper.SendBytesToPrinter(impresora, bytes, $"Ventory {numero}");
 
             _log.LogInformation("Ticket {Numero} impreso en '{Printer}' ({Copias} copia(s), {Items} items)",
-                numero, s.PrinterName, copias, ticket.Items.Count);
+                numero, impresora, copias, ticket.Items.Count);
 
             await WriteJsonAsync(res, 200, "{\"ok\":true}");
         }
@@ -329,6 +338,13 @@ public sealed class PrintServer : BackgroundService
             return;
         }
 
+        var impresora = SelectorImpresora.Elegir(s, closure.Impresora, out var errorImpresora);
+        if (impresora is null)
+        {
+            await WriteJsonAsync(res, 409, JsonSerializer.Serialize(new { ok = false, error = errorImpresora }));
+            return;
+        }
+
         try
         {
             var bytes = _closureRenderer.Render(closure);
@@ -336,10 +352,10 @@ public sealed class PrintServer : BackgroundService
             var turnoId = closure.Turno.Id ?? closure.Turno.Nombre ?? "s/n";
 
             for (var i = 0; i < copias; i++)
-                RawPrinterHelper.SendBytesToPrinter(s.PrinterName, bytes, $"Ventory Cierre {turnoId}");
+                RawPrinterHelper.SendBytesToPrinter(impresora, bytes, $"Ventory Cierre {turnoId}");
 
             _log.LogInformation("Cierre de turno {Turno} impreso en '{Printer}' ({Copias} copia(s), {Metodos} metodos de pago)",
-                turnoId, s.PrinterName, copias, closure.MetodosPago.Count);
+                turnoId, impresora, copias, closure.MetodosPago.Count);
 
             await WriteJsonAsync(res, 200, "{\"ok\":true}");
         }
@@ -374,6 +390,7 @@ public sealed class PrintServer : BackgroundService
             <table>
               <tr><td>Estado</td><td class="ok">En ejecución</td></tr>
               <tr><td>Impresora</td><td>{{WebUtility.HtmlEncode(s?.PrinterName ?? "(sin configurar)")}}</td></tr>
+              <tr><td>Otras impresoras</td><td>{{WebUtility.HtmlEncode(s is null || s.ImpresorasExtra.Count == 0 ? "—" : string.Join(", ", s.ImpresorasExtra))}}</td></tr>
               <tr><td>Caja</td><td>{{WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(s?.CajaNombre) ? "—" : s!.CajaNombre)}}</td></tr>
               <tr><td>Host</td><td>{{WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(s?.Host) ? "127.0.0.1" : s!.Host)}}:{{s?.Port ?? 9111}}</td></tr>
               <tr><td>Tokens</td><td class="{{(tokens.Count > 0 ? "ok" : "warn")}}">{{tokenText}}</td></tr>
