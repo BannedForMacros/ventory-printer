@@ -40,14 +40,16 @@ public sealed class PrintServer : BackgroundService
     private readonly SettingsService _settings;
     private readonly TicketRenderer _ticketRenderer;
     private readonly ShiftClosureRenderer _closureRenderer;
+    private readonly HistorialImpresion _historial;
     private readonly ILogger<PrintServer> _log;
     private HttpListener? _listener;
 
-    public PrintServer(SettingsService settings, TicketRenderer ticketRenderer, ShiftClosureRenderer closureRenderer, ILogger<PrintServer> log)
+    public PrintServer(SettingsService settings, TicketRenderer ticketRenderer, ShiftClosureRenderer closureRenderer, HistorialImpresion historial, ILogger<PrintServer> log)
     {
         _settings = settings;
         _ticketRenderer = ticketRenderer;
         _closureRenderer = closureRenderer;
+        _historial = historial;
         _log = log;
     }
 
@@ -123,7 +125,7 @@ public sealed class PrintServer : BackgroundService
         // internet y el fetch va a 127.0.0.1 — Chrome exige estos encabezados.
         res.Headers["Access-Control-Allow-Origin"] = "*";
         res.Headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
-        res.Headers["Access-Control-Allow-Headers"] = "Content-Type, X-Requested-With";
+        res.Headers["Access-Control-Allow-Headers"] = "Content-Type, X-Requested-With, X-Ventory-Token";
         res.Headers["Access-Control-Allow-Private-Network"] = "true";
 
         try
@@ -152,6 +154,17 @@ public sealed class PrintServer : BackgroundService
 
                 case "/print-shift-closure" when req.HttpMethod == "POST":
                     await HandleShiftClosureAsync(req, res);
+                    return;
+
+                // Panel de impresión del POS (1.5.0): estado, cola de Windows,
+                // cancelar pendientes e historial de esta PC.
+                case "/impresoras" or "/cola" or "/historial" or "/cola/cancelar" or "/cola/cancelar-todo":
+                    if (!EsTokenValido(req.Headers["X-Ventory-Token"] ?? req.QueryString["token"]))
+                    {
+                        await WriteJsonAsync(res, 403, "{\"ok\":false,\"error\":\"Token invalido para esta PC.\"}");
+                        return;
+                    }
+                    await HandlePanelAsync(path, req, res);
                     return;
 
                 case "/" when req.HttpMethod == "GET":
@@ -224,6 +237,8 @@ public sealed class PrintServer : BackgroundService
             // Ticket por plantilla: qué versión del contrato y qué bloques entiende este agente.
             bloques = BloqueRenderer.Version,
             tiposBloque = BloqueRenderer.Tipos,
+            // Panel de impresión: cola, cancelar e historial (1.5.0+).
+            panel = 1,
         });
         await WriteJsonAsync(res, 200, body);
     }
@@ -277,26 +292,9 @@ public sealed class PrintServer : BackgroundService
             return;
         }
 
-        try
-        {
-            var bytes = _ticketRenderer.Render(ticket);
-            var copias = Math.Clamp(ticket.Copias, 1, 5);
-            var numero = ticket.Documento?.Numero ?? "s/n";
-
-            for (var i = 0; i < copias; i++)
-                RawPrinterHelper.SendBytesToPrinter(impresora, bytes, $"Ventory {numero}");
-
-            _log.LogInformation("Ticket {Numero} impreso en '{Printer}' ({Copias} copia(s), {Items} items)",
-                numero, impresora, copias, ticket.Items.Count);
-
-            await WriteJsonAsync(res, 200, "{\"ok\":true}");
-        }
-        catch (Exception ex)
-        {
-            _log.LogError(ex, "Fallo al imprimir");
-            await WriteJsonAsync(res, 500,
-                $"{{\"ok\":false,\"error\":{JsonSerializer.Serialize("Error al imprimir: " + ex.Message)}}}");
-        }
+        var numero = ticket.Documento?.Numero ?? "s/n";
+        await ImprimirAsync(res, "ticket", numero, $"Ventory {numero}", impresora, Math.Clamp(ticket.Copias, 1, 5),
+            ticket.EvitarDuplicado, ticket.Usuario, ticket.Referencia, () => _ticketRenderer.Render(ticket));
     }
 
     private async Task HandleShiftClosureAsync(HttpListenerRequest req, HttpListenerResponse res)
@@ -345,26 +343,179 @@ public sealed class PrintServer : BackgroundService
             return;
         }
 
+        var turnoId = closure.Turno.Id ?? closure.Turno.Nombre ?? "s/n";
+        await ImprimirAsync(res, "cierre_turno", $"Cierre de turno {turnoId}", $"Ventory Cierre {turnoId}", impresora,
+            Math.Clamp(closure.Copias, 1, 5), closure.EvitarDuplicado, closure.Usuario, closure.Referencia,
+            () => _closureRenderer.Render(closure));
+    }
+
+    /// <summary>
+    /// Imprime, anota en el historial de esta PC y responde los números de
+    /// trabajo de Windows (el POS los guarda en su historial del servidor).
+    /// Con evitarDuplicado: si el mismo documento ya espera en la cola, no se
+    /// manda otra vez (409 ya_en_cola) — el cajero que apretó 100 veces.
+    /// </summary>
+    private async Task ImprimirAsync(HttpListenerResponse res, string tipo, string documento, string nombreEnCola,
+        string impresora, int copias, bool evitarDuplicado, string? usuario, Referencia? referencia, Func<byte[]> render)
+    {
+        if (evitarDuplicado)
+        {
+            int enCola;
+            try { enCola = ColaWindows.Trabajos(impresora).Count(t => t.Documento == nombreEnCola); }
+            catch { enCola = 0; } // si no se puede leer la cola, se imprime como siempre
+            if (enCola > 0)
+            {
+                await WriteJsonAsync(res, 409, JsonSerializer.Serialize(new
+                {
+                    ok = false, codigo = "ya_en_cola", enCola, impresora,
+                    error = $"{documento} ya está esperando en la cola de {impresora} ({enCola} vez/veces).",
+                }));
+                return;
+            }
+        }
+
+        var registro = new RegistroImpresion
+        {
+            Tipo = tipo, Documento = documento, Impresora = impresora, Copias = copias,
+            Usuario = usuario, Referencia = referencia,
+        };
         try
         {
-            var bytes = _closureRenderer.Render(closure);
-            var copias = Math.Clamp(closure.Copias, 1, 5);
-            var turnoId = closure.Turno.Id ?? closure.Turno.Nombre ?? "s/n";
-
+            var bytes = render();
             for (var i = 0; i < copias; i++)
-                RawPrinterHelper.SendBytesToPrinter(impresora, bytes, $"Ventory Cierre {turnoId}");
-
-            _log.LogInformation("Cierre de turno {Turno} impreso en '{Printer}' ({Copias} copia(s), {Metodos} metodos de pago)",
-                turnoId, impresora, copias, closure.MetodosPago.Count);
-
-            await WriteJsonAsync(res, 200, "{\"ok\":true}");
+                registro.Trabajos.Add(RawPrinterHelper.SendBytesToPrinter(impresora, bytes, nombreEnCola));
+            registro.Ok = true;
+            _log.LogInformation("{Documento} enviado a '{Printer}' ({Copias} copia(s), trabajos {Trabajos})",
+                documento, impresora, copias, string.Join(",", registro.Trabajos));
         }
         catch (Exception ex)
         {
-            _log.LogError(ex, "Fallo al imprimir cierre de turno");
-            await WriteJsonAsync(res, 500,
-                $"{{\"ok\":false,\"error\":{JsonSerializer.Serialize("Error al imprimir: " + ex.Message)}}}");
+            registro.Error = ex.Message;
+            _log.LogError(ex, "Fallo al imprimir {Documento}", documento);
         }
+
+        try { _historial.Registrar(registro); }
+        catch (Exception ex) { _log.LogWarning(ex, "No se pudo guardar el historial de impresión"); }
+
+        if (registro.Ok)
+            await WriteJsonAsync(res, 200, JsonSerializer.Serialize(new
+            {
+                ok = true, impresora, trabajos = registro.Trabajos, historialId = registro.Id,
+            }));
+        else
+            await WriteJsonAsync(res, 500, JsonSerializer.Serialize(new
+            {
+                ok = false, impresora, historialId = registro.Id, error = "Error al imprimir: " + registro.Error,
+            }));
+    }
+
+    private async Task HandlePanelAsync(string path, HttpListenerRequest req, HttpListenerResponse res)
+    {
+        var s = _settings.Load() ?? new AgentSettings();
+        var habilitadas = SelectorImpresora.Habilitadas(s);
+
+        switch (path)
+        {
+            case "/impresoras" when req.HttpMethod == "GET":
+                await WriteJsonAsync(res, 200, JsonSerializer.Serialize(new
+                {
+                    ok = true,
+                    impresoras = habilitadas.Select((n, i) =>
+                    {
+                        var e = ColaWindows.Estado(n);
+                        return new { nombre = n, principal = i == 0, existe = e.Existe, lista = e.Lista, problemas = e.Problemas, pendientes = e.Pendientes };
+                    }),
+                }));
+                return;
+
+            case "/cola" when req.HttpMethod == "GET":
+            {
+                var trabajos = new List<object>();
+                foreach (var n in habilitadas)
+                {
+                    try
+                    {
+                        trabajos.AddRange(ColaWindows.Trabajos(n).Select(t => (object)new
+                        {
+                            id = t.Id, impresora = t.Impresora, documento = t.Documento, usuario = t.Usuario,
+                            enviado = t.Enviado, estado = t.Estado, conProblema = t.ConProblema, esDeVentory = t.EsDeVentory,
+                        }));
+                    }
+                    catch { /* impresora no instalada: sale en /impresoras */ }
+                }
+                await WriteJsonAsync(res, 200, JsonSerializer.Serialize(new { ok = true, trabajos }));
+                return;
+            }
+
+            case "/historial" when req.HttpMethod == "GET":
+            {
+                var n = int.TryParse(req.QueryString["n"], out var x) ? x : 200;
+                var enCola = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var imp in habilitadas)
+                {
+                    try { enCola[imp] = ColaWindows.Trabajos(imp).Select(t => t.Id).ToHashSet(); }
+                    catch { enCola[imp] = new(); }
+                }
+                var registros = _historial.Ultimos(n).Select(r => new
+                {
+                    r.Id, r.Fecha, r.Tipo, r.Documento, r.Impresora, r.Copias, r.Trabajos, r.Error, r.Usuario, r.Referencia,
+                    estado = HistorialImpresion.EstadoDe(r, enCola.TryGetValue(r.Impresora, out var c) ? c : new HashSet<int>()),
+                });
+                await WriteJsonAsync(res, 200, JsonSerializer.Serialize(new { ok = true, registros },
+                    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+                return;
+            }
+
+            case "/cola/cancelar" or "/cola/cancelar-todo" when req.HttpMethod == "POST":
+            {
+                PedidoCancelar? pedido;
+                try
+                {
+                    using var reader = new StreamReader(req.InputStream, req.ContentEncoding);
+                    pedido = JsonSerializer.Deserialize<PedidoCancelar>(await reader.ReadToEndAsync(), JsonIn);
+                }
+                catch { pedido = null; }
+
+                var impresora = habilitadas.FirstOrDefault(h => string.Equals(h, pedido?.Impresora?.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (impresora is null)
+                {
+                    await WriteJsonAsync(res, 400, "{\"ok\":false,\"error\":\"Esa impresora no está habilitada en esta PC.\"}");
+                    return;
+                }
+
+                try
+                {
+                    var ids = path == "/cola/cancelar-todo"
+                        // Solo lo que mandó VentoryPrint: no se tocan documentos de otros programas.
+                        ? ColaWindows.Trabajos(impresora).Where(t => t.EsDeVentory).Select(t => t.Id).ToList()
+                        : pedido!.Trabajo is int uno ? new List<int> { uno } : new List<int>();
+                    var cancelados = 0;
+                    foreach (var id in ids)
+                    {
+                        if (!ColaWindows.Cancelar(impresora, id)) continue;
+                        cancelados++;
+                        try { _historial.MarcarCancelado(impresora, id); } catch { /* el historial no frena la cancelación */ }
+                    }
+                    _log.LogInformation("Cancelados {N} trabajo(s) de '{Printer}' desde el panel", cancelados, impresora);
+                    await WriteJsonAsync(res, 200, JsonSerializer.Serialize(new { ok = true, cancelados }));
+                }
+                catch (Exception ex)
+                {
+                    await WriteJsonAsync(res, 500, JsonSerializer.Serialize(new { ok = false, error = ex.Message }));
+                }
+                return;
+            }
+
+            default:
+                await WriteJsonAsync(res, 404, "{\"ok\":false,\"error\":\"Ruta no valida\"}");
+                return;
+        }
+    }
+
+    private sealed class PedidoCancelar
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("impresora")] public string? Impresora { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("trabajo")]   public int? Trabajo { get; set; }
     }
 
     private string BuildInfoPage()

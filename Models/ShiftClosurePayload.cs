@@ -18,6 +18,21 @@ public sealed class ShiftClosurePayload
     [JsonPropertyName("impresora")]
     public string? Impresora { get; set; }
 
+    /// <summary>Documento del POS que se imprime (historial / reimprimir).</summary>
+    [JsonPropertyName("referencia")]
+    public Referencia? Referencia { get; set; }
+
+    /// <summary>Quién imprime (nombre del usuario del POS), para el historial.</summary>
+    [JsonPropertyName("usuario")]
+    public string? Usuario { get; set; }
+
+    /// <summary>
+    /// true: si este mismo documento ya espera en la cola, no se vuelve a
+    /// mandar (responde 409 «ya_en_cola») y el POS pregunta. Ver PrintServer.
+    /// </summary>
+    [JsonPropertyName("evitarDuplicado")]
+    public bool EvitarDuplicado { get; set; }
+
     [JsonPropertyName("negocio")]
     public NegocioInfo? Negocio { get; set; }
 
