@@ -23,7 +23,17 @@ public sealed class UpdateService
     public const string DefaultManifestUrl =
         "https://github.com/BannedForMacros/ventory-printer/releases/latest/download/version.json";
 
+    /// <summary>Para el manifiesto (unos bytes): si no responde en 60 s, no hay red.</summary>
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(60) };
+
+    /// <summary>
+    /// Para el exe (~77 MB). Antes usaba el mismo límite de 60 s para TODA la
+    /// descarga: con menos de ~10 Mbps nunca terminaba («HttpClient.Timeout of
+    /// 60 seconds elapsing»). Ahora no hay tope total; lo que corta es quedarse
+    /// sin recibir nada durante <see cref="SinDatos"/>.
+    /// </summary>
+    private static readonly HttpClient Descargas = new() { Timeout = Timeout.InfiniteTimeSpan };
+    internal static TimeSpan SinDatos { get; set; } = TimeSpan.FromSeconds(60);
 
     private readonly SettingsService _settings;
 
@@ -70,25 +80,61 @@ public sealed class UpdateService
         return string.IsNullOrWhiteSpace(explicitUrl) ? DefaultManifestUrl : explicitUrl!;
     }
 
-    /// <summary>Descarga el exe nuevo a %TEMP%, valida SHA256 (si viene) y devuelve la ruta.</summary>
-    public async Task<string> DownloadAsync(Manifest m)
+    /// <summary>
+    /// Descarga el exe nuevo a %TEMP% por partes (avisando el avance), valida
+    /// SHA256 (si viene) y devuelve la ruta. Sin tope de tiempo total: solo
+    /// corta si pasa <see cref="SinDatos"/> sin recibir nada.
+    /// </summary>
+    public async Task<string> DownloadAsync(Manifest m, IProgress<(long bajado, long? total)>? avance = null)
     {
         var url = m.Url;
         if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             url = BaseUrl + "/" + url.TrimStart('/'); // url relativa → resuelve contra el POS
 
-        var bytes = await Http.GetByteArrayAsync(url);
+        var tmp = Path.Combine(Path.GetTempPath(), $"VentoryPrint.update.{m.Version}.exe");
+        using (var cortar = new CancellationTokenSource(SinDatos))
+        {
+            using var resp = await Descargas.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cortar.Token);
+            resp.EnsureSuccessStatusCode();
+            var total = resp.Content.Headers.ContentLength;
+
+            await using var origen = await resp.Content.ReadAsStreamAsync(cortar.Token);
+            await using var destino = File.Create(tmp);
+            var buffer = new byte[81920];
+            long bajado = 0;
+            int leidos;
+            try
+            {
+                while ((leidos = await origen.ReadAsync(buffer, cortar.Token)) > 0)
+                {
+                    cortar.CancelAfter(SinDatos); // llegó algo: se reinicia la espera
+                    await destino.WriteAsync(buffer.AsMemory(0, leidos));
+                    bajado += leidos;
+                    avance?.Report((bajado, total));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException(
+                    $"La descarga se quedó sin recibir datos por {SinDatos.TotalSeconds:0} segundos. Revisa el internet de esta PC e inténtalo de nuevo.");
+            }
+            if (total is long t && bajado != t)
+                throw new InvalidOperationException("La descarga quedó incompleta. Inténtalo de nuevo.");
+        }
 
         if (!string.IsNullOrWhiteSpace(m.Sha256))
         {
-            var hash = Convert.ToHexString(SHA256.HashData(bytes));
+            await using var f = File.OpenRead(tmp);
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(f));
             if (!string.Equals(hash, m.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                f.Close();
+                File.Delete(tmp);
                 throw new InvalidOperationException(
                     "El archivo descargado no coincide con el hash esperado (SHA256). Actualización cancelada.");
+            }
         }
 
-        var tmp = Path.Combine(Path.GetTempPath(), $"VentoryPrint.update.{m.Version}.exe");
-        await File.WriteAllBytesAsync(tmp, bytes);
         return tmp;
     }
 

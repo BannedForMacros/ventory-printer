@@ -173,7 +173,14 @@ public sealed class MainForm : Form
         try
         {
             _statusLabel.Text = "Descargando actualización...";
-            var tmp = await _updates.DownloadAsync(m);
+            var avance = new Progress<(long bajado, long? total)>(p =>
+            {
+                var mb = p.bajado / 1048576.0;
+                _statusLabel.Text = p.total is long t && t > 0
+                    ? $"Descargando actualización... {mb:0} de {t / 1048576.0:0} MB ({p.bajado * 100 / t}%)"
+                    : $"Descargando actualización... {mb:0} MB";
+            });
+            var tmp = await _updates.DownloadAsync(m, avance);
 
             _statusLabel.Text = "Aplicando actualización y reiniciando...";
             if (_runner.IsRunning) await _runner.StopAsync();
