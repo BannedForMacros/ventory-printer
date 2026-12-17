@@ -91,6 +91,7 @@ public sealed class AgentRunner
             .ConfigureServices(services =>
             {
                 services.AddSingleton<SettingsService>();
+                services.AddSingleton<HistorialImpresion>();
                 services.AddSingleton<TicketRenderer>();
                 services.AddSingleton<ShiftClosureRenderer>();
                 services.AddHostedService<PrintServer>();

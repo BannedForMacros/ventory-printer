@@ -25,7 +25,7 @@ public static class RawPrinterHelper
     private static extern bool ClosePrinter(IntPtr hPrinter);
 
     [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool StartDocPrinter(IntPtr hPrinter, int level, ref DOCINFOW pDI);
+    private static extern int StartDocPrinter(IntPtr hPrinter, int level, ref DOCINFOW pDI);
 
     [DllImport("winspool.drv", SetLastError = true)]
     private static extern bool EndDocPrinter(IntPtr hPrinter);
@@ -39,7 +39,8 @@ public static class RawPrinterHelper
     [DllImport("winspool.drv", SetLastError = true)]
     private static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
 
-    public static void SendBytesToPrinter(string printerName, byte[] bytes, string docName = "Ventory Ticket")
+    /// <summary>Envía el documento y devuelve su número de trabajo en la cola de Windows.</summary>
+    public static int SendBytesToPrinter(string printerName, byte[] bytes, string docName = "Ventory Ticket")
     {
         if (!OpenPrinter(printerName, out var hPrinter, IntPtr.Zero))
             throw new InvalidOperationException($"No se pudo abrir la impresora '{printerName}' (Win32: {Marshal.GetLastWin32Error()})");
@@ -53,7 +54,8 @@ public static class RawPrinterHelper
                 pDataType = "RAW",
             };
 
-            if (!StartDocPrinter(hPrinter, 1, ref di))
+            var jobId = StartDocPrinter(hPrinter, 1, ref di);
+            if (jobId == 0)
                 throw new InvalidOperationException($"StartDocPrinter falló (Win32: {Marshal.GetLastWin32Error()})");
 
             try
@@ -79,6 +81,8 @@ public static class RawPrinterHelper
             {
                 EndDocPrinter(hPrinter);
             }
+
+            return jobId;
         }
         finally
         {
