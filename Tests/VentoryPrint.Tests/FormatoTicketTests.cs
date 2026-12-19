@@ -132,4 +132,22 @@ public class FormatoTicketTests
         Assert.False(TicketRenderer.EsComprobanteElectronico(new DocumentoInfo { Tipo = "NOTA DE VENTA" }));
         Assert.False(TicketRenderer.EsComprobanteElectronico(new DocumentoInfo { Tipo = "COTIZACIÓN / PROFORMA" }));
     }
+
+    [Theory]
+    [InlineData("1.04", "1.04")]
+    [InlineData("2", "2.00")]
+    [InlineData("0.665", "0.665")]
+    [InlineData("0.6625", "0.6625")]
+    [InlineData("1250.5", "1250.50")]
+    public void Precio_unitario_lleva_sus_decimales_sin_ceros_de_relleno(string v, string esperado)
+    {
+        Assert.Equal(esperado, TicketRenderer.Precio(decimal.Parse(v, System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    [Fact]
+    public void Precio_unitario_con_miles_en_el_comprobante()
+    {
+        Assert.Equal("2,900.00", TicketRenderer.PrecioMiles(2900m));
+        Assert.Equal("0.665", TicketRenderer.PrecioMiles(0.665m));
+    }
 }
