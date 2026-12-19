@@ -212,7 +212,7 @@ public sealed class TicketRenderer
         {
             // Producto + unidad ("Cemento Sol x BOLSA")
             var nombre = string.IsNullOrWhiteSpace(it.Unidad) ? it.Desc : $"{it.Desc} x {it.Unidad}";
-            var fila = FilaTabla(nombre, Cant(it.Cant), Money(it.Precio), Money(it.Importe), l, out var resto);
+            var fila = FilaTabla(nombre, Cant(it.Cant), Precio(it.Precio), Money(it.Importe), l, out var resto);
             b.Line(fila);
             foreach (var extra in resto) b.Line(extra);
         }
@@ -288,7 +288,7 @@ public sealed class TicketRenderer
             // En 58mm no hay columna de unidad: va junto a la descripción.
             var desc = l.Width < 40 && unidad.Length > 0 ? $"{it.Desc} x {unidad}" : it.Desc;
             foreach (var ln in WordWrap(desc, l.Width)) b.Line(ln);
-            b.Line(FilaItemCpe(it.Cant.ToString("0.00", Inv), unidad, MoneyMiles(it.Precio), MoneyMiles(it.Importe), l.Width));
+            b.Line(FilaItemCpe(it.Cant.ToString("0.00", Inv), unidad, PrecioMiles(it.Precio), MoneyMiles(it.Importe), l.Width));
         }
 
         b.Line(new string('-', l.Width));
@@ -413,6 +413,15 @@ public sealed class TicketRenderer
 
     /// <summary>Con separador de miles, para el comprobante: 2,900.00.</summary>
     private static string MoneyMiles(decimal v) => v.ToString("#,##0.00", Inv);
+
+    /// <summary>
+    /// Precio unitario: 2 decimales y hasta 4 si los trae (empresas con
+    /// «precio_decimales»: ladrillo a 0.665 el millar). "1.04" sigue "1.04";
+    /// antes 0.665 salía "0.67" y × 3000 no daba el importe.
+    /// </summary>
+    internal static string Precio(decimal v) => v.ToString("0.00##", Inv);
+
+    internal static string PrecioMiles(decimal v) => v.ToString("#,##0.00##", Inv);
 
     /// <summary>Cantidad sin ceros muertos: 1 → "1", 0.5 → "0.5", 2.25 → "2.25".</summary>
     private static string Cant(decimal v) => v.ToString("0.##", Inv);
