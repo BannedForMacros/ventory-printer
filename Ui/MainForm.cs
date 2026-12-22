@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Printing;
-using System.Net.Http;
 using System.Runtime.Versioning;
 using System.Windows.Forms;
 using VentoryPrint.Cli;
@@ -12,13 +11,16 @@ using VentoryPrint.Services;
 
 namespace VentoryPrint.Ui;
 
+/// <summary>
+/// Ventana clásica. Solo se usa si Windows no tiene WebView2 y no se puede abrir
+/// <see cref="VentanaWeb"/>. El ícono, la actualización y el arranque son de <see cref="AgenteContexto"/>.
+/// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class MainForm : Form
 {
-    private readonly SettingsService _settings = new();
-    private readonly AgentRunner _runner = new();
-    private readonly UpdateService _updates;
-    private readonly bool _autostartMode;
+    private readonly SettingsService _settings;
+    private readonly AgentRunner _runner;
+    private readonly Actualizador _actualizador;
 
     private ComboBox _cbPrinter = null!;
     private Button _btnRefreshPrinters = null!;
@@ -51,151 +53,51 @@ public sealed class MainForm : Form
 
     private StatusStrip _status = null!;
     private ToolStripStatusLabel _statusLabel = null!;
-    private NotifyIcon _trayIcon = null!;
 
-    private System.Windows.Forms.Timer _updateTimer = null!;
-    private ToolStripMenuItem _menuUpdate = null!;
-    private UpdateService.Manifest? _pendingUpdate;
-    private string _notifiedVersion = "";
-
-    public MainForm(bool autostartMode)
+    public MainForm(SettingsService settings, AgentRunner runner, Actualizador actualizador)
     {
-        _autostartMode = autostartMode;
-        _updates = new UpdateService(_settings);
+        _settings = settings;
+        _runner = runner;
+        _actualizador = actualizador;
 
         Text = "VentoryPrint - Agente de impresión";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(660, 740);
         Size = new Size(700, 780);
-        FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = false;
-
-        if (autostartMode)
-        {
-            // Evita el flash inicial de la ventana antes de mandarla al tray.
-            WindowState = FormWindowState.Minimized;
-            ShowInTaskbar = false;
-            Opacity = 0;
-        }
 
         BuildUi();
         WireEvents();
         LoadFromSettings();
         RefreshAutostartLabel();
-        SetAgentRunningUi(false);
+        SetAgentRunningUi(_runner.IsRunning);
 
-        _runner.StatusChanged += msg => SafeInvoke(() => _statusLabel.Text = msg);
-        _runner.RunningChanged += running => SafeInvoke(() => SetAgentRunningUi(running));
-
-        Load += async (_, _) =>
+        Action<string> alCambiarEstado = msg => SafeInvoke(() => _statusLabel.Text = msg);
+        Action<bool> alCambiarCorrida = corre => SafeInvoke(() => SetAgentRunningUi(corre));
+        _runner.StatusChanged += alCambiarEstado;
+        _runner.RunningChanged += alCambiarCorrida;
+        FormClosed += (_, _) =>
         {
-            if (_autostartMode)
-            {
-                Hide();
-                Opacity = 1;
-                _trayIcon.Visible = true;
-                if (_settings.IsConfigured())
-                {
-                    try { await _runner.StartAsync(); }
-                    catch { /* status label ya muestra el error */ }
-                }
-            }
-
-            SetupUpdateChecks();
+            _runner.StatusChanged -= alCambiarEstado;
+            _runner.RunningChanged -= alCambiarCorrida;
         };
     }
 
-    // ------------------------------------------------------------- actualización
-
-    private void SetupUpdateChecks()
-    {
-        _trayIcon.BalloonTipClicked += async (_, _) => await OnUpdateClickAsync();
-
-        // Primer chequeo poco después de arrancar; luego cada 6 horas.
-        _updateTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
-        _updateTimer.Tick += async (_, _) =>
-        {
-            _updateTimer.Interval = 6 * 60 * 60 * 1000;
-            await CheckForUpdatesAsync(manual: false);
-        };
-        _updateTimer.Start();
-    }
-
-    /// <summary>Consulta el servidor. Si hay versión nueva, avisa (balloon + menú/estado).</summary>
-    private async Task CheckForUpdatesAsync(bool manual)
-    {
-        try
-        {
-            if (manual) _statusLabel.Text = "Buscando actualizaciones...";
-            var m = await _updates.CheckAsync(PrintServer.Version);
-
-            if (m is null)
-            {
-                _pendingUpdate = null;
-                _menuUpdate.Text = "Buscar actualización...";
-                if (manual) _statusLabel.Text = $"Ya tienes la última versión (v{PrintServer.Version}).";
-                return;
-            }
-
-            _pendingUpdate = m;
-            _menuUpdate.Text = $"Actualizar a v{m.Version} (clic)";
-            _statusLabel.Text = $"Actualización disponible: v{m.Version}.";
-
-            if (manual || _notifiedVersion != m.Version)
-            {
-                _notifiedVersion = m.Version;
-                _trayIcon.Visible = true;
-                _trayIcon.ShowBalloonTip(7000, "VentoryPrint",
-                    $"Hay una actualización disponible (v{m.Version}). Haz clic aquí para instalarla.",
-                    ToolTipIcon.Info);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (manual) _statusLabel.Text = "No se pudo verificar actualizaciones: " + ex.Message;
-        }
-    }
-
-    /// <summary>El "1 clic": descarga, verifica, aplica y reinicia el agente.</summary>
     private async Task OnUpdateClickAsync()
     {
-        if (_pendingUpdate is null) await CheckForUpdatesAsync(manual: true);
-        var m = _pendingUpdate;
-        if (m is null) return; // ya está en la última versión
-
-        var confirm = MessageBox.Show(this,
-            $"Se actualizará VentoryPrint a la versión {m.Version}." +
-            (string.IsNullOrWhiteSpace(m.Notas) ? "" : $"\n\nNovedades: {m.Notas}") +
-            "\n\nEl agente se cerrará y volverá a abrirse solo en unos segundos. ¿Continuar?",
-            "Actualizar VentoryPrint", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-        if (confirm != DialogResult.Yes) return;
-
-        try
+        _statusLabel.Text = "Buscando actualizaciones...";
+        await _actualizador.BuscarAsync();
+        var e = _actualizador.Estado;
+        if (e.Fase is not (FaseActualizacion.Disponible or FaseActualizacion.Lista))
         {
-            _statusLabel.Text = "Descargando actualización...";
-            var avance = new Progress<(long bajado, long? total)>(p =>
-            {
-                var mb = p.bajado / 1048576.0;
-                _statusLabel.Text = p.total is long t && t > 0
-                    ? $"Descargando actualización... {mb:0} de {t / 1048576.0:0} MB ({p.bajado * 100 / t}%)"
-                    : $"Descargando actualización... {mb:0} MB";
-            });
-            var tmp = await _updates.DownloadAsync(m, avance);
-
-            _statusLabel.Text = "Aplicando actualización y reiniciando...";
-            if (_runner.IsRunning) await _runner.StopAsync();
-
-            var target = Environment.ProcessPath!;
-            UpdateService.LaunchApplier(tmp, target);
-
-            _trayIcon.Visible = false;
-            _trayIcon.Dispose();
-            Application.Exit();
+            _statusLabel.Text = e.Fase == FaseActualizacion.Error ? e.Mensaje : $"Ya tienes la última versión (v{PrintServer.Version}).";
+            return;
         }
-        catch (Exception ex)
-        {
-            Error("No se pudo actualizar: " + ex.Message);
-        }
+        if (MessageBox.Show(this, $"Se actualizará VentoryPrint a la versión {e.Version}. Se cerrará y volverá a abrirse solo. ¿Continuar?",
+                "Actualizar VentoryPrint", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        _statusLabel.Text = "Descargando actualización...";
+        await _actualizador.InstalarAhoraAsync();
+        if (_actualizador.Estado.Fase == FaseActualizacion.Error) Error("No se pudo actualizar: " + _actualizador.Estado.Mensaje);
     }
 
     // ----------------------------------------------------------------- UI build
@@ -223,21 +125,6 @@ public sealed class MainForm : Form
         _statusLabel = new ToolStripStatusLabel("Listo.") { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
         _status.Items.Add(_statusLabel);
         Controls.Add(_status);
-
-        _trayIcon = new NotifyIcon
-        {
-            Icon = SystemIcons.Application,
-            Text = "VentoryPrint",
-            Visible = false,
-        };
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Mostrar", null, (_, _) => RestoreFromTray());
-        _menuUpdate = new ToolStripMenuItem("Buscar actualización...", null, async (_, _) => await OnUpdateClickAsync());
-        menu.Items.Add(_menuUpdate);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Salir",   null, async (_, _) => { await ExitFullyAsync(); });
-        _trayIcon.ContextMenuStrip = menu;
-        _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
     }
 
     private GroupBox BuildCajaGroup()
@@ -354,20 +241,6 @@ public sealed class MainForm : Form
         return gb;
     }
 
-    /// <summary>
-    /// Reparte un ancho total en (Producto, Cantidad, P.U., Importe) usando la
-    /// proporción del preset 80mm. Garantiza mínimos legibles en anchos chicos.
-    /// </summary>
-    private static (int name, int qty, int pu, int sub) ComputeColumns(int total)
-    {
-        var qty = Math.Max(4, (int)Math.Round(total * 5.0 / 48.0));
-        var pu  = Math.Max(6, (int)Math.Round(total * 8.0 / 48.0));
-        var sub = Math.Max(8, (int)Math.Round(total * 9.0 / 48.0));
-        var name = total - qty - pu - sub;
-        if (name < 10) name = 10;
-        return (name, qty, pu, sub);
-    }
-
     private GroupBox BuildAccionesGroup()
     {
         var gb = NewGroup("Acciones");
@@ -482,24 +355,6 @@ public sealed class MainForm : Form
         _btnAgentStart.Click += async (_, _) => { try { await _runner.StartAsync(); }
             catch (Exception ex) { Error("Fallo al iniciar agente: " + ex.Message); } };
         _btnAgentStop.Click  += async (_, _) => await _runner.StopAsync();
-
-        FormClosing += async (_, e) =>
-        {
-            if (_runner.IsRunning && e.CloseReason == CloseReason.UserClosing)
-            {
-                e.Cancel = true;
-                MinimizeToTray();
-                return;
-            }
-            if (_runner.IsRunning) await _runner.StopAsync();
-            _trayIcon.Visible = false;
-            _trayIcon.Dispose();
-        };
-
-        Resize += (_, _) =>
-        {
-            if (WindowState == FormWindowState.Minimized) MinimizeToTray();
-        };
     }
 
     // ------------------------------------------------------------------ lógica
@@ -587,7 +442,7 @@ public sealed class MainForm : Form
     private void UpdateBreakdownLabel()
     {
         var total = (int)_numTotal.Value;
-        var (name, qty, pu, sub) = ComputeColumns(total);
+        var (name, qty, pu, sub) = AgentSettings.Repartir(total);
         _lblBreakdown.Text =
             $"Total: {total} columnas   -   Producto {name} | Cantidad {qty} | P.U. {pu} | Importe {sub}";
     }
@@ -621,7 +476,8 @@ public sealed class MainForm : Form
 
         try
         {
-            var (name, qty, pu, sub) = ComputeColumns((int)_numTotal.Value);
+            var (name, qty, pu, sub) = AgentSettings.Repartir((int)_numTotal.Value);
+            var antes = _settings.Load();
             var s = _settings.Load() ?? new AgentSettings();
             s.PrinterName = printer;
             // La principal no se repite como «otra».
@@ -641,8 +497,9 @@ public sealed class MainForm : Form
 
             _settings.Save(s);
 
-            _statusLabel.Text = _runner.IsRunning
-                ? "Configuración guardada. Reinicia el agente para aplicar el puerto."
+            var otroPuerto = antes is not null && (antes.Port != s.Port || antes.Host != s.Host);
+            _statusLabel.Text = _runner.IsRunning && otroPuerto
+                ? "Configuración guardada. Detén e inicia el agente para usar el nuevo puerto o host."
                 : "Configuración guardada.";
         }
         catch (Exception ex)
@@ -779,14 +636,6 @@ public sealed class MainForm : Form
         _lblAgentStatus.ForeColor = running ? Color.SeaGreen : Color.DimGray;
         _btnAgentStart.Enabled = !running;
         _btnAgentStop.Enabled  = running;
-
-        _cbPrinter.Enabled = !running;
-        _btnRefreshPrinters.Enabled = !running;
-        _lstOtrasImpresoras.Enabled = !running;
-        _txtCaja.Enabled = !running;
-        _txtToken.Enabled = !running;
-        _numPort.Enabled = !running;
-        _btnSave.Enabled = !running;
     }
 
     private void Error(string msg)
@@ -794,33 +643,6 @@ public sealed class MainForm : Form
         _statusLabel.Text = msg;
         MessageBox.Show(this, msg, "VentoryPrint",
             MessageBoxButtons.OK, MessageBoxIcon.Warning);
-    }
-
-    private void MinimizeToTray()
-    {
-        WindowState = FormWindowState.Minimized;
-        ShowInTaskbar = false;
-        Hide();
-        _trayIcon.Visible = true;
-        _trayIcon.ShowBalloonTip(2500, "VentoryPrint", "El agente sigue corriendo en segundo plano.", ToolTipIcon.Info);
-    }
-
-    private void RestoreFromTray()
-    {
-        Show();
-        Opacity = 1;
-        WindowState = FormWindowState.Normal;
-        ShowInTaskbar = true;
-        Activate();
-        _trayIcon.Visible = false;
-    }
-
-    private async Task ExitFullyAsync()
-    {
-        if (_runner.IsRunning) await _runner.StopAsync();
-        _trayIcon.Visible = false;
-        _trayIcon.Dispose();
-        Application.Exit();
     }
 
     private void SafeInvoke(Action action)

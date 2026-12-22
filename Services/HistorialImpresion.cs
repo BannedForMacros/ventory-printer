@@ -18,6 +18,8 @@ public sealed class RegistroImpresion
     [JsonPropertyName("error")]       public string? Error { get; set; }
     [JsonPropertyName("usuario")]     public string? Usuario { get; set; }
     [JsonPropertyName("referencia")]  public Models.Referencia? Referencia { get; set; }
+    /// <summary>Huella de la caja que pidió la impresión (1.6.0+).</summary>
+    [JsonPropertyName("caja")]        public string? Caja { get; set; }
     /// <summary>Trabajos cancelados desde el panel (se agregan después).</summary>
     [JsonPropertyName("cancelados")]  public List<int> Cancelados { get; set; } = new();
 }

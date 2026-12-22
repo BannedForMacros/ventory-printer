@@ -43,6 +43,22 @@ public sealed class AgentSettings
     /// </summary>
     public List<string> ImpresorasExtra { get; set; } = new();
 
+    /// <summary>
+    /// Nombre, impresora y demás datos de cada caja permitida. El token sigue en
+    /// <see cref="TokensProtectedBase64"/> (así un agente anterior lee este mismo
+    /// archivo sin perder nada); aquí solo va su huella.
+    /// </summary>
+    public List<CajaPermitida> Cajas { get; set; } = new();
+
+    /// <summary>
+    /// true: sin cajas en la lista no imprime ninguna (pregunta). Se activa al
+    /// configurar una PC nueva; en las de antes sigue en false: aceptan todas.
+    /// </summary>
+    public bool SoloCajasPermitidas { get; set; } = false;
+
+    /// <summary>Columnas de cada impresora. La que no está usa el ancho general.</summary>
+    public Dictionary<string, int> ColumnasPorImpresora { get; set; } = new();
+
     /// <summary>Nombre visible de la caja (referencial, sale en /status).</summary>
     public string CajaNombre { get; set; } = "";
 
@@ -55,6 +71,12 @@ public sealed class AgentSettings
 
     /// <summary>Abrir gaveta en cada impresión aunque el POS no lo pida.</summary>
     public bool AbrirCajonSiempre { get; set; } = false;
+
+    /// <summary>No abrir la gaveta nunca, aunque el POS lo pida (cobro en efectivo).</summary>
+    public bool AbrirCajonNunca { get; set; } = false;
+
+    /// <summary>Instalar solo las versiones nuevas cuando nadie está imprimiendo.</summary>
+    public bool ActualizarSolo { get; set; } = true;
 
     /// <summary>
     /// URL base del servidor del POS (se auto-descubre desde los tickets que llegan).
@@ -71,4 +93,39 @@ public sealed class AgentSettings
 
 
     public int TotalCols => ColName + ColQty + ColPu + ColSub;
+
+    public const int ColumnasMinimas = 28;
+    public const int ColumnasMaximas = 80;
+
+    /// <summary>Reparto (producto, cantidad, P.U., importe) de una impresora, o el general.</summary>
+    public (int Name, int Qty, int Pu, int Sub) ColumnasDe(string? impresora)
+    {
+        var propia = ColumnasPorImpresora
+            .FirstOrDefault(c => string.Equals(c.Key, impresora?.Trim(), StringComparison.OrdinalIgnoreCase));
+        return propia.Key is null ? (ColName, ColQty, ColPu, ColSub) : Repartir(propia.Value);
+    }
+
+    /// <summary>
+    /// Reparte un ancho total en (producto, cantidad, P.U., importe) usando la
+    /// proporción del preset de 80 mm.
+    /// </summary>
+    public static (int Name, int Qty, int Pu, int Sub) Repartir(int total)
+    {
+        total = Math.Clamp(total, ColumnasMinimas, ColumnasMaximas);
+        var qty = Math.Max(4, (int)Math.Round(total * 5.0 / 48.0));
+        var pu  = Math.Max(6, (int)Math.Round(total * 8.0 / 48.0));
+        var sub = Math.Max(8, (int)Math.Round(total * 9.0 / 48.0));
+        return (Math.Max(10, total - qty - pu - sub), qty, pu, sub);
+    }
+}
+
+/// <summary>Una caja del POS que esta PC deja imprimir.</summary>
+public sealed class CajaPermitida
+{
+    /// <summary>Huella del token (no permite recuperarlo). Ver SettingsService.HuellaDe.</summary>
+    public string Huella { get; set; } = "";
+    public string Empresa { get; set; } = "";
+    public string Caja { get; set; } = "";
+    /// <summary>Impresora propia de la caja. Vacía = la principal.</summary>
+    public string Impresora { get; set; } = "";
 }

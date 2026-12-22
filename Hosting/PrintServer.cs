@@ -41,15 +41,20 @@ public sealed class PrintServer : BackgroundService
     private readonly TicketRenderer _ticketRenderer;
     private readonly ShiftClosureRenderer _closureRenderer;
     private readonly HistorialImpresion _historial;
+    private readonly SolicitudesCaja _solicitudes;
+    private readonly ActividadAgente _actividad;
     private readonly ILogger<PrintServer> _log;
     private HttpListener? _listener;
 
-    public PrintServer(SettingsService settings, TicketRenderer ticketRenderer, ShiftClosureRenderer closureRenderer, HistorialImpresion historial, ILogger<PrintServer> log)
+    public PrintServer(SettingsService settings, TicketRenderer ticketRenderer, ShiftClosureRenderer closureRenderer, HistorialImpresion historial,
+        SolicitudesCaja solicitudes, ActividadAgente actividad, ILogger<PrintServer> log)
     {
         _settings = settings;
         _ticketRenderer = ticketRenderer;
         _closureRenderer = closureRenderer;
         _historial = historial;
+        _solicitudes = solicitudes;
+        _actividad = actividad;
         _log = log;
     }
 
@@ -106,6 +111,12 @@ public sealed class PrintServer : BackgroundService
                 ctx = await _listener.GetContextAsync().WaitAsync(stoppingToken);
             }
             catch (OperationCanceledException) { break; }
+            catch (HttpListenerException) when (_listener.IsListening)
+            {
+                // Un navegador que cortó a medias no debe apagar el agente.
+                await Task.Delay(100, CancellationToken.None);
+                continue;
+            }
             catch (HttpListenerException) { break; }
             catch (ObjectDisposedException) { break; }
 
@@ -136,9 +147,6 @@ public sealed class PrintServer : BackgroundService
                 return;
             }
 
-            // Aprende la URL del POS desde el header Origin (para las actualizaciones).
-            RememberOrigin(req.Headers["Origin"]);
-
             var path = (req.Url?.AbsolutePath ?? "/").TrimEnd('/');
             if (path.Length == 0) path = "/";
 
@@ -159,7 +167,7 @@ public sealed class PrintServer : BackgroundService
                 // Panel de impresión del POS (1.5.0): estado, cola de Windows,
                 // cancelar pendientes e historial de esta PC.
                 case "/impresoras" or "/cola" or "/historial" or "/cola/cancelar" or "/cola/cancelar-todo":
-                    if (!EsTokenValido(req.Headers["X-Ventory-Token"] ?? req.QueryString["token"]))
+                    if (_settings.Acceso(req.Headers["X-Ventory-Token"] ?? req.QueryString["token"]) != AccesoCaja.Permitida)
                     {
                         await WriteJsonAsync(res, 403, "{\"ok\":false,\"error\":\"Token invalido para esta PC.\"}");
                         return;
@@ -191,15 +199,13 @@ public sealed class PrintServer : BackgroundService
     {
         if (string.IsNullOrWhiteSpace(origin)) return;
         origin = origin.Trim().TrimEnd('/');
-        if (!origin.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return;
+        if (!SolicitudesCaja.OrigenDelPos(origin)) return;
 
         try
         {
             var s = _settings.Load();
-            if (s is null) return;
-            if (string.Equals(s.UpdateBaseUrl, origin, StringComparison.OrdinalIgnoreCase)) return;
-            s.UpdateBaseUrl = origin;
-            _settings.Save(s); // plainToken null: conserva el token cifrado existente
+            if (s is null || string.Equals(s.UpdateBaseUrl, origin, StringComparison.OrdinalIgnoreCase)) return;
+            _settings.Cambiar(c => c.UpdateBaseUrl = origin);
             _log.LogInformation("Origen del POS aprendido para actualizaciones: {Origin}", origin);
         }
         catch (Exception ex)
@@ -209,14 +215,49 @@ public sealed class PrintServer : BackgroundService
     }
 
     /// <summary>
-    /// Valida el token del ticket contra la lista de tokens permitidos.
-    /// Si no hay tokens configurados, acepta cualquiera (modo abierto).
+    /// ¿Esta caja puede imprimir aquí? Si no, responde al POS, lo anota en el
+    /// historial de esta PC y, si es una caja nueva del POS, deja el aviso para permitirla.
     /// </summary>
-    private bool EsTokenValido(string? ticketToken)
+    private async Task<bool> CajaPermitidaAsync(HttpListenerRequest req, HttpListenerResponse res, string tipo, string documento,
+        string? token, string? usuario, PuntoVenta? pv, NegocioInfo? negocio, string? cajaImpresa)
     {
-        var tokens = _settings.GetTokensPlain();
-        if (tokens.Count == 0) return true; // sin tokens = acepta cualquiera
-        return tokens.Contains(ticketToken ?? "", StringComparer.Ordinal);
+        // Un POS anterior no manda puntoVenta: el nombre sale de la cabecera del ticket.
+        var empresa = pv?.Empresa ?? negocio?.Nombre;
+        var caja = pv?.Caja ?? cajaImpresa;
+
+        var acceso = _settings.Acceso(token);
+        if (acceso == AccesoCaja.Permitida)
+        {
+            try { _settings.AprenderCaja(token, empresa, caja); }
+            catch (Exception ex) { _log.LogWarning(ex, "No se pudo guardar el nombre de la caja"); }
+            return true;
+        }
+
+        var preguntando = acceso == AccesoCaja.NoPermitida && _solicitudes.Registrar(req.Headers["Origin"], token, empresa, caja);
+        var error = acceso == AccesoCaja.Ilegible
+            ? "VentoryPrint no puede leer las cajas guardadas en esta PC. Abre VentoryPrint y vuelve a agregarlas."
+            : "Token invalido: esta caja no está permitida en esta PC.";
+        _log.LogWarning("{Tipo} rechazado: {Empresa} · {Caja}: {Error}", tipo, SettingsService.Limpiar(empresa), SettingsService.Limpiar(caja), error);
+        Anotar(new RegistroImpresion
+        {
+            Tipo = tipo, Documento = documento, Usuario = usuario, Error = string.Join(" · ", new[] { "Caja no permitida en esta PC", SettingsService.Limpiar(empresa), SettingsService.Limpiar(caja) }
+                .Where(t => t.Length > 0)),
+            Caja = SettingsService.HuellaDe(token ?? ""),
+        });
+
+        await WriteJsonAsync(res, 403, JsonSerializer.Serialize(new
+        {
+            ok = false,
+            codigo = acceso == AccesoCaja.Ilegible ? "cajas_ilegibles" : preguntando ? "pide_permiso" : "caja_no_permitida",
+            error,
+        }));
+        return false;
+    }
+
+    private void Anotar(RegistroImpresion registro)
+    {
+        try { _historial.Registrar(registro); }
+        catch (Exception ex) { _log.LogWarning(ex, "No se pudo guardar el historial de impresión"); }
     }
 
     private async Task HandleStatusAsync(HttpListenerResponse res)
@@ -234,6 +275,11 @@ public sealed class PrintServer : BackgroundService
             caja = s?.CajaNombre ?? "",
             requiereToken = tokens.Count > 0,
             tokensConfigurados = tokens.Count,
+            // Cajas con impresora propia (por huella del token): el POS no pregunta en cuál imprimir.
+            impresoraPorCaja = s is null ? new Dictionary<string, string>() : s.Cajas
+                .Select(c => (c.Huella, Impresora: SelectorImpresora.DeCaja(s, c.Huella)))
+                .Where(c => c.Impresora is not null).DistinctBy(c => c.Huella)
+                .ToDictionary(c => c.Huella, c => c.Impresora!),
             // Ticket por plantilla: qué versión del contrato y qué bloques entiende este agente.
             bloques = BloqueRenderer.Version,
             tiposBloque = BloqueRenderer.Tipos,
@@ -272,29 +318,23 @@ public sealed class PrintServer : BackgroundService
             return;
         }
 
-        // El payload trae su propio origen: es más fiable que el header.
+        _actividad.Marcar();
+        var numero = ticket.Documento?.Numero ?? "s/n";
+        if (!await CajaPermitidaAsync(req, res, "ticket", numero, ticket.Token, ticket.Usuario, ticket.PuntoVenta,
+                ticket.Negocio, ticket.Documento?.Caja)) return;
         RememberOrigin(ticket.Origen);
 
-        // Validación del token de la caja: si el agente tiene tokens configurados,
-        // el ticket DEBE traer uno de ellos. Así una PC puede imprimir para varias cajas.
-        if (!EsTokenValido(ticket.Token))
-        {
-            _log.LogWarning("Ticket rechazado: token no coincide (caja equivocada o token desactualizado)");
-            await WriteJsonAsync(res, 403,
-                "{\"ok\":false,\"error\":\"Token invalido: este ticket no corresponde a las cajas configuradas en esta PC.\"}");
-            return;
-        }
-
-        var impresora = SelectorImpresora.Elegir(s, ticket.Impresora, out var errorImpresora);
+        var huella = SettingsService.HuellaDe(ticket.Token ?? "");
+        var impresora = SelectorImpresora.Elegir(s, ticket.Impresora, out var errorImpresora, huella);
         if (impresora is null)
         {
             await WriteJsonAsync(res, 409, JsonSerializer.Serialize(new { ok = false, error = errorImpresora }));
             return;
         }
 
-        var numero = ticket.Documento?.Numero ?? "s/n";
         await ImprimirAsync(res, "ticket", numero, $"Ventory {numero}", impresora, Math.Clamp(ticket.Copias, 1, 5),
-            ticket.EvitarDuplicado, ticket.Usuario, ticket.Referencia, () => _ticketRenderer.Render(ticket));
+            ticket.EvitarDuplicado, ticket.Usuario, ticket.Referencia, huella,
+            primera => _ticketRenderer.Render(ticket, impresora, primera));
     }
 
     private async Task HandleShiftClosureAsync(HttpListenerRequest req, HttpListenerResponse res)
@@ -326,27 +366,23 @@ public sealed class PrintServer : BackgroundService
             return;
         }
 
+        _actividad.Marcar();
+        var turnoId = closure.Turno.Id ?? closure.Turno.Nombre ?? "s/n";
+        if (!await CajaPermitidaAsync(req, res, "cierre_turno", $"Cierre de turno {turnoId}", closure.Token, closure.Usuario,
+                closure.PuntoVenta, closure.Negocio, closure.Turno.Caja)) return;
         RememberOrigin(closure.Origen);
 
-        if (!EsTokenValido(closure.Token))
-        {
-            _log.LogWarning("Cierre de turno rechazado: token no coincide");
-            await WriteJsonAsync(res, 403,
-                "{\"ok\":false,\"error\":\"Token invalido: este cierre no corresponde a las cajas configuradas en esta PC.\"}");
-            return;
-        }
-
-        var impresora = SelectorImpresora.Elegir(s, closure.Impresora, out var errorImpresora);
+        var huella = SettingsService.HuellaDe(closure.Token ?? "");
+        var impresora = SelectorImpresora.Elegir(s, closure.Impresora, out var errorImpresora, huella);
         if (impresora is null)
         {
             await WriteJsonAsync(res, 409, JsonSerializer.Serialize(new { ok = false, error = errorImpresora }));
             return;
         }
 
-        var turnoId = closure.Turno.Id ?? closure.Turno.Nombre ?? "s/n";
         await ImprimirAsync(res, "cierre_turno", $"Cierre de turno {turnoId}", $"Ventory Cierre {turnoId}", impresora,
-            Math.Clamp(closure.Copias, 1, 5), closure.EvitarDuplicado, closure.Usuario, closure.Referencia,
-            () => _closureRenderer.Render(closure));
+            Math.Clamp(closure.Copias, 1, 5), closure.EvitarDuplicado, closure.Usuario, closure.Referencia, huella,
+            _ => _closureRenderer.Render(closure, impresora));
     }
 
     /// <summary>
@@ -356,7 +392,7 @@ public sealed class PrintServer : BackgroundService
     /// manda otra vez (409 ya_en_cola) — el cajero que apretó 100 veces.
     /// </summary>
     private async Task ImprimirAsync(HttpListenerResponse res, string tipo, string documento, string nombreEnCola,
-        string impresora, int copias, bool evitarDuplicado, string? usuario, Referencia? referencia, Func<byte[]> render)
+        string impresora, int copias, bool evitarDuplicado, string? usuario, Referencia? referencia, string huellaCaja, Func<bool, byte[]> render)
     {
         if (evitarDuplicado)
         {
@@ -377,13 +413,15 @@ public sealed class PrintServer : BackgroundService
         var registro = new RegistroImpresion
         {
             Tipo = tipo, Documento = documento, Impresora = impresora, Copias = copias,
-            Usuario = usuario, Referencia = referencia,
+            Usuario = usuario, Referencia = referencia, Caja = huellaCaja,
         };
         try
         {
-            var bytes = render();
+            // Solo la primera copia abre la gaveta.
+            var primera = render(true);
+            var resto = copias > 1 ? render(false) : primera;
             for (var i = 0; i < copias; i++)
-                registro.Trabajos.Add(RawPrinterHelper.SendBytesToPrinter(impresora, bytes, nombreEnCola));
+                registro.Trabajos.Add(RawPrinterHelper.SendBytesToPrinter(impresora, i == 0 ? primera : resto, nombreEnCola));
             registro.Ok = true;
             _log.LogInformation("{Documento} enviado a '{Printer}' ({Copias} copia(s), trabajos {Trabajos})",
                 documento, impresora, copias, string.Join(",", registro.Trabajos));
@@ -394,8 +432,7 @@ public sealed class PrintServer : BackgroundService
             _log.LogError(ex, "Fallo al imprimir {Documento}", documento);
         }
 
-        try { _historial.Registrar(registro); }
-        catch (Exception ex) { _log.LogWarning(ex, "No se pudo guardar el historial de impresión"); }
+        Anotar(registro);
 
         if (registro.Ok)
             await WriteJsonAsync(res, 200, JsonSerializer.Serialize(new

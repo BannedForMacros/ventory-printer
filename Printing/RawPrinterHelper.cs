@@ -39,9 +39,13 @@ public static class RawPrinterHelper
     [DllImport("winspool.drv", SetLastError = true)]
     private static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
 
+    /// <summary>Solo en pruebas: recibe lo que iría a la impresora (así se prueba sin ticketera ni Windows).</summary>
+    internal static Func<string, byte[], string, int>? Simulada { get; set; }
+
     /// <summary>Envía el documento y devuelve su número de trabajo en la cola de Windows.</summary>
     public static int SendBytesToPrinter(string printerName, byte[] bytes, string docName = "Ventory Ticket")
     {
+        if (Simulada is { } s) return s(printerName, bytes, docName);
         if (!OpenPrinter(printerName, out var hPrinter, IntPtr.Zero))
             throw new InvalidOperationException($"No se pudo abrir la impresora '{printerName}' (Win32: {Marshal.GetLastWin32Error()})");
 

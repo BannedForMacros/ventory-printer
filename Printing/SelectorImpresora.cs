@@ -21,14 +21,25 @@ public static class SelectorImpresora
             .ToList();
 
     /// <summary>
+    /// La impresora propia de una caja, o null si usa la principal. Si esa
+    /// impresora se deshabilitó, vuelve a la principal en vez de dejar de imprimir.
+    /// </summary>
+    public static string? DeCaja(AgentSettings s, string? huellaCaja)
+    {
+        var propia = (s.Cajas.FirstOrDefault(c => c.Huella == huellaCaja)?.Impresora ?? "").Trim();
+        return propia.Length == 0 ? null
+            : Habilitadas(s).FirstOrDefault(p => string.Equals(p, propia, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
     /// Devuelve la impresora donde imprimir, o null con <paramref name="error"/>
     /// si el POS pidió una que esta PC no tiene habilitada (no se imprime en
     /// otra: el ticket saldría donde el cajero no lo espera).
     /// </summary>
-    public static string? Elegir(AgentSettings s, string? pedida, out string? error)
+    public static string? Elegir(AgentSettings s, string? pedida, out string? error, string? huellaCaja = null)
     {
         error = null;
-        if (string.IsNullOrWhiteSpace(pedida)) return s.PrinterName;
+        if (string.IsNullOrWhiteSpace(pedida)) return DeCaja(s, huellaCaja) ?? s.PrinterName;
 
         var nombre = pedida.Trim();
         var encontrada = Habilitadas(s).FirstOrDefault(p => string.Equals(p, nombre, StringComparison.OrdinalIgnoreCase));
