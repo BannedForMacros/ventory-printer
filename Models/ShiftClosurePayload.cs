@@ -22,6 +22,10 @@ public sealed class ShiftClosurePayload
     [JsonPropertyName("referencia")]
     public Referencia? Referencia { get; set; }
 
+    /// <summary>De qué empresa y caja es el token (POS dic-2026+).</summary>
+    [JsonPropertyName("puntoVenta")]
+    public PuntoVenta? PuntoVenta { get; set; }
+
     /// <summary>Quién imprime (nombre del usuario del POS), para el historial.</summary>
     [JsonPropertyName("usuario")]
     public string? Usuario { get; set; }

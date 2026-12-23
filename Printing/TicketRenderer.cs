@@ -37,7 +37,7 @@ public sealed class TicketRenderer
         public int Width => Name + Qty + Pu + Sub;
     }
 
-    private Layout ReadLayout(int? anchoPapelMm)
+    private Layout ReadLayout(int? anchoPapelMm, string? impresora)
     {
         // El payload puede pedir un ancho explícito (58/80); si no, manda la config local.
         if (anchoPapelMm is 58) return new Layout(14, 4, 6, 8);
@@ -45,13 +45,21 @@ public sealed class TicketRenderer
 
         var c = _settings.Load();
         if (c is null) return new Layout(26, 5, 8, 9);
-        return new Layout(c.ColName, c.ColQty, c.ColPu, c.ColSub);
+        var (name, qty, pu, sub) = c.ColumnasDe(impresora);
+        return new Layout(name, qty, pu, sub);
     }
 
-    public byte[] Render(TicketPayload data)
+    /// <summary>
+    /// ¿Se abre la gaveta? Manda la PC («nunca» o «siempre»); si no, lo que pida
+    /// el POS. En un documento con copias solo la primera la abre.
+    /// </summary>
+    internal static bool AbreCajon(AgentSettings? s, bool loPideElPos, bool primeraCopia) =>
+        primeraCopia && s?.AbrirCajonNunca != true && (loPideElPos || s?.AbrirCajonSiempre == true);
+
+    public byte[] Render(TicketPayload data, string? impresora = null, bool primeraCopia = true)
     {
-        var layout = ReadLayout(data.AnchoPapelMm);
-        var abrirCajon = data.AbrirCajon || (_settings.Load()?.AbrirCajonSiempre ?? false);
+        var layout = ReadLayout(data.AnchoPapelMm, impresora);
+        var abrirCajon = AbreCajon(_settings.Load(), data.AbrirCajon, primeraCopia);
         var cpe = EsComprobanteElectronico(data.Documento);
 
         var b = new EscPosBuilder(_cp850).Init();

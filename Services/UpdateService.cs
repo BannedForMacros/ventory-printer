@@ -45,6 +45,10 @@ public sealed class UpdateService
         [JsonPropertyName("url")]     public string Url { get; set; } = "";
         [JsonPropertyName("sha256")]  public string Sha256 { get; set; } = "";
         [JsonPropertyName("notas")]   public string? Notas { get; set; }
+        /// <summary>Cuándo se publicó (UTC): las PC se reparten en las horas siguientes.</summary>
+        [JsonPropertyName("publicado")] public DateTimeOffset? Publicado { get; set; }
+        /// <summary>true: todas las PC la instalan apenas estén libres, sin repartirse.</summary>
+        [JsonPropertyName("urgente")] public bool Urgente { get; set; }
     }
 
     public string BaseUrl
@@ -91,7 +95,14 @@ public sealed class UpdateService
         if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             url = BaseUrl + "/" + url.TrimStart('/'); // url relativa → resuelve contra el POS
 
-        var tmp = Path.Combine(Path.GetTempPath(), $"VentoryPrint.update.{m.Version}.exe");
+        // Se instala sola: solo por conexión segura y con su huella para comprobarla.
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttps && !u.IsLoopback))
+            throw new InvalidOperationException("La actualización no viene por una conexión segura (https). Cancelada.");
+        if (string.IsNullOrWhiteSpace(m.Sha256))
+            throw new InvalidOperationException("La actualización no trae su código de comprobación (SHA256). Cancelada.");
+
+        var tmp = Path.Combine(Path.GetTempPath(), $"VentoryPrint.update.{Parse(m.Version)}.exe");
+        if (await CoincideAsync(tmp, m)) return tmp; // ya estaba descargada
         using (var cortar = new CancellationTokenSource(SinDatos))
         {
             using var resp = await Descargas.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cortar.Token);
@@ -122,20 +133,27 @@ public sealed class UpdateService
                 throw new InvalidOperationException("La descarga quedó incompleta. Inténtalo de nuevo.");
         }
 
-        if (!string.IsNullOrWhiteSpace(m.Sha256))
+        if (!await CoincideAsync(tmp, m))
         {
-            await using var f = File.OpenRead(tmp);
-            var hash = Convert.ToHexString(await SHA256.HashDataAsync(f));
-            if (!string.Equals(hash, m.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                f.Close();
-                File.Delete(tmp);
-                throw new InvalidOperationException(
-                    "El archivo descargado no coincide con el hash esperado (SHA256). Actualización cancelada.");
-            }
+            File.Delete(tmp);
+            throw new InvalidOperationException(
+                "El archivo descargado no coincide con el hash esperado (SHA256). Actualización cancelada.");
         }
 
         return tmp;
+    }
+
+    /// <summary>¿El archivo es exactamente el publicado? Se comprueba al bajarlo y otra vez al instalarlo.</summary>
+    public static async Task<bool> CoincideAsync(string ruta, Manifest m)
+    {
+        if (!File.Exists(ruta) || string.IsNullOrWhiteSpace(m.Sha256)) return false;
+        try
+        {
+            await using var f = File.OpenRead(ruta);
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(f));
+            return string.Equals(hash, m.Sha256.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (IOException) { return false; }
     }
 
     /// <summary>

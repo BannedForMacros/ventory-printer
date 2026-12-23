@@ -22,6 +22,10 @@ public sealed class TicketPayload
     [JsonPropertyName("referencia")]
     public Referencia? Referencia { get; set; }
 
+    /// <summary>De qué empresa y caja es el token (POS dic-2026+).</summary>
+    [JsonPropertyName("puntoVenta")]
+    public PuntoVenta? PuntoVenta { get; set; }
+
     /// <summary>Quién imprime (nombre del usuario del POS), para el historial.</summary>
     [JsonPropertyName("usuario")]
     public string? Usuario { get; set; }
@@ -85,6 +89,12 @@ public sealed class TicketPayload
 
     [JsonPropertyName("anchoPapelMm")]
     public int? AnchoPapelMm { get; set; }
+}
+
+public sealed class PuntoVenta
+{
+    [JsonPropertyName("empresa")] public string? Empresa { get; set; }
+    [JsonPropertyName("caja")]    public string? Caja { get; set; }
 }
 
 public sealed class NegocioInfo

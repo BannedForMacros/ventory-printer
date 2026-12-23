@@ -1,12 +1,18 @@
 name: Build and Release
 
+# En una rama: compila y prueba en un Windows real, sin publicar nada.
+# En un tag v*: además publica. Si una prueba falla, no se publica.
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
+    branches: ['feat/**', 'fix/**']
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  SALIDA: bin/Release/net8.0-windows/win-x64/publish
 
 jobs:
   build:
@@ -27,6 +33,27 @@ jobs:
       - name: Publish self-contained exe
         run: dotnet publish VentoryPrint.csproj -c Release
 
+      - name: Guardar el exe y compilar otra versión para probar la actualización
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist, dist-nueva | Out-Null
+          Copy-Item "$env:SALIDA/VentoryPrint.exe" dist/
+          dotnet publish VentoryPrint.csproj -c Release -p:Version=99.0.0
+          Copy-Item "$env:SALIDA/VentoryPrint.exe" dist-nueva/
+
+      - name: Probar el exe en Windows
+        shell: pwsh
+        timeout-minutes: 12
+        run: ./Tests/Windows/prueba-real.ps1 -Exe dist/VentoryPrint.exe -ExeNuevo dist-nueva/VentoryPrint.exe -VersionNueva 99.0.0
+
+      - name: Captura de la ventana
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ventana
+          path: ${{ runner.temp }}/ventana.png
+          if-no-files-found: ignore
+
       - name: Read version from csproj
         id: version
         shell: pwsh
@@ -38,28 +65,45 @@ jobs:
       - name: Compute SHA256 and write version.json
         shell: pwsh
         run: |
-          $exe = "bin/Release/net8.0-windows/win-x64/publish/VentoryPrint.exe"
-          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          $tag = "${{ github.ref_name }}"
-          $repo = "${{ github.repository }}"
-          $url = "https://github.com/$repo/releases/download/$tag/VentoryPrint.exe"
+          $hash = (Get-FileHash dist/VentoryPrint.exe -Algorithm SHA256).Hash.ToLower()
           $manifest = [ordered]@{
             version = "${{ steps.version.outputs.version }}"
-            url     = $url
+            url     = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/VentoryPrint.exe"
             sha256  = $hash
+            publicado = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            urgente = $false
             notas   = "Version ${{ steps.version.outputs.version }} del agente VentoryPrint."
           }
-          $manifest | ConvertTo-Json | Set-Content -Path "bin/Release/net8.0-windows/win-x64/publish/version.json" -Encoding utf8
-          Write-Host "URL: $url"
-          Write-Host "SHA256: $hash"
+          $manifest | ConvertTo-Json | Set-Content -Path dist/version.json -Encoding utf8
+
+      - name: Pasar lo probado al paso de publicar
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: publicar
+          path: dist
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: publicar
+
+      - name: El tag y la versión del programa deben coincidir
+        run: test "v$(jq -r .version version.json)" = "${{ github.ref_name }}"
 
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            bin/Release/net8.0-windows/win-x64/publish/VentoryPrint.exe
-            bin/Release/net8.0-windows/win-x64/publish/version.json
-          name: "VentoryPrint ${{ steps.version.outputs.version }}"
+            VentoryPrint.exe
+            version.json
+          name: "VentoryPrint ${{ github.ref_name }}"
           body: |
             Release del agente VentoryPrint.
 

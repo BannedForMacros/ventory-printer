@@ -31,19 +31,20 @@ public sealed class ShiftClosureRenderer
         public int Value => Width - Label;
     }
 
-    private Layout ReadLayout(int? anchoPapelMm)
+    private Layout ReadLayout(int? anchoPapelMm, string? impresora)
     {
         if (anchoPapelMm is 58) return new Layout(32);
         if (anchoPapelMm is 80) return new Layout(48);
 
         var c = _settings.Load();
         if (c is null) return new Layout(48);
-        return new Layout(c.TotalCols);
+        var (name, qty, pu, sub) = c.ColumnasDe(impresora);
+        return new Layout(name + qty + pu + sub);
     }
 
-    public byte[] Render(ShiftClosurePayload data)
+    public byte[] Render(ShiftClosurePayload data, string? impresora = null)
     {
-        var layout = ReadLayout(data.AnchoPapelMm);
+        var layout = ReadLayout(data.AnchoPapelMm, impresora);
 
         var b = new EscPosBuilder(_cp850).Init();
 

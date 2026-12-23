@@ -57,10 +57,34 @@ public static class Program
         return RunGui(autostart);
     }
 
+    private const string NombreUnico = @"Local\VentoryPrint";
+
     private static int RunGui(bool autostart)
     {
+        // Un solo VentoryPrint por PC: el segundo no abriría el puerto. Si ya hay
+        // uno, se muestra su ventana. Al actualizar se espera a que el viejo salga.
+        using var unico = new Mutex(false, NombreUnico);
+        using var mostrar = new EventWaitHandle(false, EventResetMode.AutoReset, NombreUnico + ".mostrar");
+        bool soyElUnico;
+        try { soyElUnico = unico.WaitOne(TimeSpan.FromSeconds(autostart ? 15 : 0)); }
+        catch (AbandonedMutexException) { soyElUnico = true; } // el anterior se cerró de golpe
+        if (!soyElUnico)
+        {
+            if (!autostart) mostrar.Set();
+            return 0;
+        }
+
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm(autostart));
+        AgentRunner.ConfigureLogger();
+        try
+        {
+            Application.Run(new AgenteContexto(autostart, mostrar));
+        }
+        finally
+        {
+            unico.ReleaseMutex();
+            Log.CloseAndFlush();
+        }
         return 0;
     }
 
@@ -79,7 +103,7 @@ public static class Program
 
         try
         {
-            using var host = AgentRunner.BuildHost();
+            using var host = AgentRunner.BuildHost(settings, new HistorialImpresion(), new SolicitudesCaja(), new ActividadAgente());
             Log.Information("VentoryPrint {V} (--service) iniciando...", Hosting.PrintServer.Version);
             await host.RunAsync();
             return 0;
@@ -114,34 +138,41 @@ public static class Program
                 try
                 {
                     var proc = System.Diagnostics.Process.GetProcessById(pid);
-                    proc.WaitForExit(15000);
+                    // Si no se cierra, Windows no dejaría reemplazar el archivo.
+                    if (!proc.WaitForExit(15000)) { proc.Kill(); proc.WaitForExit(5000); }
                 }
                 catch { /* ya no existe: perfecto */ }
             }
 
-            var self = Environment.ProcessPath!;
-
-            // Reintentos por si Windows aún mantiene bloqueado el archivo.
-            var copiado = false;
-            for (var i = 0; i < 20 && !copiado; i++)
-            {
-                try { File.Copy(self, target, overwrite: true); copiado = true; }
-                catch { System.Threading.Thread.Sleep(500); }
-            }
-            if (!copiado) return 1;
-
-            // Relanzar el agente ya actualizado, minimizado al tray como venía.
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = target,
-                Arguments = "--autostart",
-                UseShellExecute = true,
-            });
-            return 0;
+            var registro = new RegistroActualizaciones();
+            var aplicador = new AplicadorActualizacion(registro, AbrirAgente);
+            return aplicador.Aplicar(Environment.ProcessPath!, target, Hosting.PrintServer.Version) ? 0 : 1;
         }
         catch
         {
             return 1;
+        }
+    }
+
+    /// <summary>Abre el agente minimizado junto al reloj, como venía.</summary>
+    private static AplicadorActualizacion.IProgramaAbierto? AbrirAgente(string exe)
+    {
+        var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = exe,
+            Arguments = "--autostart",
+            UseShellExecute = true,
+        });
+        return p is null ? null : new ProgramaAbierto(p);
+    }
+
+    private sealed class ProgramaAbierto(System.Diagnostics.Process proceso) : AplicadorActualizacion.IProgramaAbierto
+    {
+        public void Cerrar()
+        {
+            if (proceso.HasExited) return;
+            proceso.Kill(entireProcessTree: true);
+            proceso.WaitForExit(10_000);
         }
     }
 
