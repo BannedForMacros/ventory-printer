@@ -238,7 +238,8 @@ public sealed class PrintServer : BackgroundService
             ? "VentoryPrint no puede leer las cajas guardadas en esta PC. Abre VentoryPrint y vuelve a agregarlas."
             : "Token invalido: esta caja no está permitida en esta PC.";
         _log.LogWarning("{Tipo} rechazado: {Empresa} · {Caja}: {Error}", tipo, SettingsService.Limpiar(empresa), SettingsService.Limpiar(caja), error);
-        Anotar(new RegistroImpresion
+        // Lo que mande otra página web no ensucia el historial de esta PC.
+        if (SolicitudesCaja.OrigenDelPos(req.Headers["Origin"])) Anotar(new RegistroImpresion
         {
             Tipo = tipo, Documento = documento, Usuario = usuario, Error = string.Join(" · ", new[] { "Caja no permitida en esta PC", SettingsService.Limpiar(empresa), SettingsService.Limpiar(caja) }
                 .Where(t => t.Length > 0)),
