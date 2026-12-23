@@ -48,7 +48,7 @@ public sealed class EntornoWindows : IEntorno
             using var p = Process.Start(new ProcessStartInfo
             {
                 FileName = Environment.ProcessPath!,
-                Arguments = "--install-autostart-elevated",
+                Arguments = "--install-autostart-elevated --silencioso",
                 Verb = "runas",
                 UseShellExecute = true,
             });
@@ -58,6 +58,23 @@ public sealed class EntornoWindows : IEntorno
         }
         catch (System.ComponentModel.Win32Exception) { return false; } // canceló el permiso
     }
+
+    public PermisoFirewall Firewall(int puerto) => FirewallWindows.Estado(puerto);
+
+    public void AjustarFirewall()
+    {
+        try
+        {
+            if (!FirewallWindows.EsAdministrador()) return;
+            var puerto = _settings.Load()?.PuertoEnRed;
+            if (puerto is { } p && FirewallWindows.Estado(p) == PermisoFirewall.Abierto) return;
+            FirewallWindows.Ajustar(puerto);
+            Serilog.Log.Information("Firewall de Windows al día ({Puerto})", puerto?.ToString() ?? "sin red");
+        }
+        catch (Exception ex) { Serilog.Log.Warning(ex, "No se pudo ajustar el Firewall de Windows"); }
+    }
+
+    public List<string> Direcciones() => DireccionesDeRed.Locales();
 
     public void AbrirRegistros()
     {

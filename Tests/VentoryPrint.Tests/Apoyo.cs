@@ -50,7 +50,19 @@ internal sealed class EntornoDePrueba : IEntorno
     public (bool Activo, bool ConAdmin) InicioConWindows() => (Inicio, false);
     public void ActivarInicio() => Inicio = true;
     public void DesactivarInicio() => Inicio = false;
-    public bool PrepararRed() => DaPermiso;
+    /// <summary>Lo que pasó por el permiso de administrador: con qué puerto quedó el Firewall.</summary>
+    public PermisoFirewall Permiso { get; set; } = PermisoFirewall.Falta;
+    public int VecesQuePidio { get; private set; }
+    public int VecesQueAjusto { get; private set; }
+    public bool PrepararRed()
+    {
+        VecesQuePidio++;
+        if (DaPermiso) Permiso = PermisoFirewall.Abierto;
+        return DaPermiso;
+    }
+    public PermisoFirewall Firewall(int puerto) => Permiso;
+    public void AjustarFirewall() => VecesQueAjusto++;
+    public List<string> Direcciones() => DireccionesDeRed.Locales();
     public void AbrirRegistros() { }
 }
 

@@ -83,6 +83,15 @@ public static class AutostartCli
         }
         LogElevated("URL ACL OK.");
 
+        // Sin esto el agente escucha pero Windows no deja llegar a los celulares, y no avisa.
+        // Si falla, la red queda activa igual: la ventana dice qué falta.
+        try
+        {
+            FirewallWindows.Ajustar(settings.PuertoEnRed);
+            LogElevated("Firewall OK.");
+        }
+        catch (Exception ex) { LogElevated($"ERROR Firewall: {ex}"); }
+
         var exePath = GetExePath();
         var tr = $"\\\"{exePath}\\\" --autostart";
         var arguments = $"/Create /TN \"{TaskName}\" /TR \"{tr}\" /SC ONLOGON /RL HIGHEST /F";
@@ -261,6 +270,11 @@ public static class AutostartCli
         else
             Console.WriteLine("Autostart: NO instalado.");
 
+        var puerto = new SettingsService().Load()?.PuertoEnRed;
+        Console.WriteLine(puerto is { } p
+            ? $"Red: ACTIVA en {string.Join(", ", DireccionesDeRed.Locales().Select(d => $"{d}:{p}"))}. Firewall: {FirewallWindows.Estado(p)}."
+            : "Red: solo esta PC.");
+
         return 0;
     }
 
@@ -286,7 +300,7 @@ public static class AutostartCli
 
         // Si ya somos admin, ejecutamos netsh directamente y capturamos su salida
         // para diagnosticar. Si no, pedimos UAC.
-        if (IsCurrentProcessElevated())
+        if (FirewallWindows.EsAdministrador())
         {
             psi.UseShellExecute = false;
             psi.RedirectStandardOutput = true;
@@ -326,13 +340,6 @@ public static class AutostartCli
         {
             return (false, url, user, "Excepcion al ejecutar netsh: " + ex.Message);
         }
-    }
-
-    private static bool IsCurrentProcessElevated()
-    {
-        using var identity = WindowsIdentity.GetCurrent();
-        var principal = new WindowsPrincipal(identity);
-        return principal.IsInRole(WindowsBuiltInRole.Administrator);
     }
 
     private static string GetExePath()

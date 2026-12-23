@@ -17,6 +17,10 @@ public sealed class AgentSettings
     /// </summary>
     public string Host { get; set; } = "127.0.0.1";
 
+    /// <summary>El puerto abierto a los celulares y otras PC, o null si solo imprime esta.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? PuertoEnRed => string.IsNullOrWhiteSpace(Host) || Host.Trim() is "127.0.0.1" or "localhost" ? null : Port;
+
     /// <summary>Tokens de caja permitidos (cifrados). Puede haber varios.</summary>
     public List<string> TokensProtectedBase64 { get; set; } = new();
 

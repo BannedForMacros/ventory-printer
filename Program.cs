@@ -43,8 +43,8 @@ public static class Program
             case "--install-autostart":    return AutostartCli.Install();
             case "--uninstall-autostart":  return AutostartCli.Uninstall();
             case "--autostart-status":     return AutostartCli.Status();
-            case "--install-autostart-elevated":   return ShowElevatedResult(AutostartCli.InstallElevated(), "instalar");
-            case "--uninstall-autostart-elevated": return ShowElevatedResult(AutostartCli.UninstallElevated(), "desinstalar");
+            case "--install-autostart-elevated":   return ShowElevatedResult(AutostartCli.InstallElevated(), "instalar", args);
+            case "--uninstall-autostart-elevated": return ShowElevatedResult(AutostartCli.UninstallElevated(), "desinstalar", args);
             case "--help":
             case "-h":
             case "/?":
@@ -176,8 +176,9 @@ public static class Program
         }
     }
 
-    private static int ShowElevatedResult(int exitCode, string action)
+    private static int ShowElevatedResult(int exitCode, string action, string[] args)
     {
+        if (args.Contains("--silencioso")) return exitCode; // lo cuenta la ventana que lo pidió
         var title = "VentoryPrint";
         var doneText = action == "instalar" ? "instalado" : "desinstalado";
         if (exitCode == 0)

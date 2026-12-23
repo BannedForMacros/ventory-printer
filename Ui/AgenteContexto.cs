@@ -18,6 +18,7 @@ public sealed class AgenteContexto : ApplicationContext
     private readonly ActividadAgente _actividad = new();
     private readonly RegistroActualizaciones _registro = new();
     private readonly AgentRunner _runner;
+    private readonly EntornoWindows _entorno;
     private readonly Actualizador _actualizador;
     private readonly Puente _puente;
 
@@ -35,8 +36,9 @@ public sealed class AgenteContexto : ApplicationContext
         _ = _hilo.Handle; // para volver al hilo de la ventana desde otros
 
         _runner = new AgentRunner(_settings, _historial, _solicitudes, _actividad);
+        _entorno = new EntornoWindows(_settings);
         _actualizador = new Actualizador(new UpdateService(_settings), _settings, _actividad, _registro, PrintServer.Version, ReemplazarAsync);
-        _puente = new Puente(_settings, _historial, _solicitudes, _actualizador, _runner, new EntornoWindows(_settings), PrintServer.Version);
+        _puente = new Puente(_settings, _historial, _solicitudes, _actualizador, _runner, _entorno, PrintServer.Version);
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Abrir VentoryPrint", null, async (_, _) => await MostrarAsync());
@@ -67,6 +69,10 @@ public sealed class AgenteContexto : ApplicationContext
             try { await _runner.StartAsync(); }
             catch (Exception ex) { Serilog.Log.Error(ex, "El agente no pudo iniciar; se reintenta cada minuto"); }
         }
+
+        // Las PC que activaron la red con una versión que no abría el Firewall se arreglan solas.
+        // Sin esperar de más: si Windows tarda en responder, no se demora la ventana.
+        if (configurado) await Task.WhenAny(Task.Run(_entorno.AjustarFirewall), Task.Delay(TimeSpan.FromSeconds(5)));
 
         // Llegar hasta aquí es arrancar bien. Lo espera AplicadorActualizacion para no deshacer la versión.
         var aviso = "";

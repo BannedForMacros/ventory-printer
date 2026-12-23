@@ -24,7 +24,10 @@ public sealed class Puente
     private readonly IEntorno _entorno;
     private readonly string _version;
 
-    private (DateTime Hora, (bool Activo, bool ConAdmin) Valor) _inicio = (DateTime.MinValue, default);
+    /// <summary>Lo que cuesta preguntarle a Windows: se relee cada minuto o tras cambiarlo.</summary>
+    private sealed record DeWindows((bool Activo, bool ConAdmin) Inicio, PermisoFirewall Firewall, List<string> Direcciones);
+    private DeWindows? _windows;
+    private DateTime _windowsLeido;
 
     public Puente(SettingsService settings, HistorialImpresion historial, SolicitudesCaja solicitudes,
         Actualizador actualizador, IAgente agente, IEntorno entorno, string version)
@@ -105,9 +108,10 @@ public sealed class Puente
             case "ajustes.actualizarSolo": _settings.Cambiar(s => s.ActualizarSolo = Si(d, "activo")); break;
             case "ajustes.puerto": await PuertoAsync(Numero(d, "puerto")); break;
             case "ajustes.red": await RedAsync(Si(d, "activo")); break;
+            case "red.permitir": await RedAsync(true); break;
             case "ajustes.inicio":
                 if (Si(d, "activo")) _entorno.ActivarInicio(); else _entorno.DesactivarInicio();
-                _inicio = default;
+                _windows = null;
                 break;
 
             case "actualizacion.buscar": await _actualizador.BuscarAsync(); break;
@@ -200,7 +204,7 @@ public sealed class Puente
         if (primeraVez && !_entorno.InicioConWindows().Activo)
         {
             _entorno.ActivarInicio();
-            _inicio = default;
+            _windows = null;
         }
         if (!_agente.IsRunning) _ = _agente.StartAsync().ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
     }
@@ -241,35 +245,53 @@ public sealed class Puente
     private async Task PuertoAsync(int puerto)
     {
         if (puerto is < 1024 or > 65535) throw new Aviso("El puerto va de 1024 a 65535. El normal es 9111.");
-        await CambiarYReiniciarAsync(s => s.Port = puerto);
+        var red = _settings.Load()?.PuertoEnRed is not null;
+        if (red) await PrepararRedAsync(s => s.Port = puerto); // el permiso de Windows es por puerto
+        else await CambiarYReiniciarAsync(s => s.Port = puerto);
     }
 
     private async Task RedAsync(bool activo)
     {
-        if (!activo) { await CambiarYReiniciarAsync(s => s.Host = "127.0.0.1"); return; }
+        if (activo) { await PrepararRedAsync(s => s.Host = "+"); return; }
+        await CambiarYReiniciarAsync(s => s.Host = "127.0.0.1");
+        _entorno.AjustarFirewall();
+        _windows = null;
+    }
 
-        var antes = _settings.Load()?.Host ?? "127.0.0.1";
-        _settings.Cambiar(s => s.Host = "+");
+    /// <summary>Un solo permiso de administrador deja lista la red, el Firewall y el inicio con Windows.</summary>
+    private async Task PrepararRedAsync(Action<AgentSettings> cambio)
+    {
+        var antes = _settings.Load() ?? new AgentSettings();
+        _settings.Cambiar(cambio); // el proceso con permiso lee la configuración guardada
+        _windows = null;
         if (!_entorno.PrepararRed())
         {
-            _settings.Cambiar(s => s.Host = antes);
-            throw new Aviso("No se activó: Windows necesita tu permiso de administrador.");
+            Volver(antes);
+            throw new Aviso("No se cambió: Windows necesita tu permiso de administrador.");
         }
-        _inicio = default;
-        await CambiarYReiniciarAsync(_ => { });
+        await ReiniciarAsync(antes);
     }
+
+    private void Volver(AgentSettings antes) => _settings.Cambiar(s => { s.Host = antes.Host; s.Port = antes.Port; });
 
     /// <summary>Puerto y red solo rigen al abrir el servidor. Si con lo nuevo no abre, se vuelve a lo anterior.</summary>
     private async Task CambiarYReiniciarAsync(Action<AgentSettings> cambio)
     {
         var antes = _settings.Load();
         _settings.Cambiar(cambio);
+        await ReiniciarAsync(antes);
+    }
+
+    private async Task ReiniciarAsync(AgentSettings? antes)
+    {
         if (!_agente.IsRunning) return;
         await _agente.StopAsync();
         try { await _agente.StartAsync(); }
         catch (Exception ex)
         {
-            if (antes is not null) _settings.Cambiar(s => { s.Host = antes.Host; s.Port = antes.Port; });
+            if (antes is not null) Volver(antes);
+            _entorno.AjustarFirewall();
+            _windows = null;
             await _agente.StartAsync();
             throw new Aviso("No se pudo usar ese ajuste y se dejó el anterior. " + ex.Message);
         }
@@ -289,7 +311,12 @@ public sealed class Puente
         var estados = habilitadas.ToDictionary(n => n, _entorno.Estado, StringComparer.OrdinalIgnoreCase);
         var cola = habilitadas.ToDictionary(n => n, ColaDe, StringComparer.OrdinalIgnoreCase);
 
-        if (DateTime.UtcNow - _inicio.Hora > TimeSpan.FromMinutes(1)) _inicio = (DateTime.UtcNow, _entorno.InicioConWindows());
+        if (_windows is null || DateTime.UtcNow - _windowsLeido > TimeSpan.FromMinutes(1))
+        {
+            var enRed = s.PuertoEnRed;
+            _windows = new(_entorno.InicioConWindows(), enRed is { } p ? _entorno.Firewall(p) : PermisoFirewall.NoSeSabe, enRed is null ? new() : _entorno.Direcciones());
+            _windowsLeido = DateTime.UtcNow;
+        }
         var act = _actualizador.Estado;
         string EstadoDe(RegistroImpresion h) => HistorialImpresion.EstadoDe(h,
             cola.TryGetValue(h.Impresora, out var c) ? c.Select(t => t.Id).ToHashSet() : new HashSet<int>());
@@ -332,8 +359,9 @@ public sealed class Puente
             ajustes = new
             {
                 gaveta = s.AbrirCajonNunca ? "nunca" : s.AbrirCajonSiempre ? "siempre" : "pos",
-                s.ActualizarSolo, puerto = s.Port, red = s.Host is not ("127.0.0.1" or "localhost"),
-                inicio = _inicio.Valor.Activo, inicioAdmin = _inicio.Valor.ConAdmin,
+                s.ActualizarSolo, puerto = s.Port, red = s.PuertoEnRed is not null,
+                faltaFirewall = _windows.Firewall == PermisoFirewall.Falta, _windows.Direcciones,
+                inicio = _windows.Inicio.Activo, inicioAdmin = _windows.Inicio.ConAdmin,
             },
             actualizacion = new { fase = act.Fase.ToString(), act.Version, act.Progreso, act.Mensaje },
         };

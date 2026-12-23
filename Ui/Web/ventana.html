@@ -301,7 +301,7 @@ const P = {
       <div class="fila f-aju"><div class="nom"><b>Abrir con Windows</b><p>VentoryPrint queda listo al encender la PC.</p></div>${sw('ajustes.inicio', a.inicio, 'Abrir con Windows')}</div>
       <div class="fila f-aju"><div class="nom"><b>Gaveta de dinero</b><p>Con copias, se abre una sola vez.</p></div><select data-gaveta aria-label="Gaveta de dinero"><option value="pos" ${a.gaveta === 'pos' ? 'selected' : ''}>Al cobrar en efectivo</option><option value="siempre" ${a.gaveta === 'siempre' ? 'selected' : ''}>En cada impresión</option><option value="nunca" ${a.gaveta === 'nunca' ? 'selected' : ''}>Nunca</option></select></div></section>
     <section class="tarjeta"><header><h2>Avanzado</h2></header>
-      <div class="fila f-aju"><div class="nom"><b>Imprimir desde tablets y otras PC</b><p>Los equipos de esta misma red podrán usar esta ticketera. Windows pedirá permiso de administrador.</p></div>${sw('ajustes.red', a.red, 'Imprimir desde tablets y otras PC')}</div>
+      <div class="fila f-aju"><div class="nom"><b>Imprimir desde tablets y otras PC</b><p>${a.red ? direccion(a) : 'Los equipos de esta misma red podrán usar esta ticketera. Windows pedirá permiso una sola vez y lo demás se configura solo.'}</p></div>${sw('ajustes.red', a.red, 'Imprimir desde tablets y otras PC')}</div>
       <div class="fila f-aju"><div class="nom"><b>Puerto</b><p>El POS espera el 9111. Cámbialo solo si otro programa lo usa.</p></div><form class="puerto" id="puerto"><input type="number" min="1024" max="65535" value="${a.puerto}" aria-label="Puerto"><button class="btn">Cambiar</button></form></div>
       <div class="fila f-aju"><div class="nom"><b>Agente de impresión</b><p>${E.agente.corriendo ? 'Funcionando.' : esc(E.agente.problema || 'Detenido.')}</p></div>${E.agente.corriendo ? '<button class="btn peligro" data-detener>Detener</button>' : '<button class="btn fuerte" data-a="agente.iniciar" data-ok="Listo para imprimir">Iniciar</button>'}</div>
       <div class="fila f-aju"><div class="nom"><b>Registros para soporte</b><p>Qué hizo el programa en los últimos 14 días.</p></div><button class="btn" data-a="registros.abrir">Abrir carpeta</button></div></section>`;
@@ -320,8 +320,18 @@ function actualizacion() {
   }
 }
 
+function direccion(a) {
+  if (!a.direcciones.length) return 'Encendido, pero esta PC no está conectada a ninguna red.';
+  return `El celular encuentra esta PC solo. Si te pide la dirección, escribe <strong class="num">${a.direcciones.map(d => esc(d + (a.puerto === 9111 ? '' : ':' + a.puerto))).join('</strong> o <strong class="num">')}</strong>.`;
+}
+
+function firewall() {
+  return !E.ajustes.faltaFirewall ? '' : `<div class="solicitud" role="alert"><div class="txt"><b>Los celulares no pueden entrar a esta PC</b><p>El Firewall de Windows los bloquea. Pulsa el botón y acepta el permiso.</p></div>
+    <div class="acc"><button class="btn fuerte" data-a="red.permitir" data-ok="Listo, ya pueden imprimir">Permitir</button></div></div>`;
+}
+
 function solicitudes() {
-  return E.solicitudes.map(s => `<div class="solicitud" role="alert"><div class="txt"><b>${esc(nombreCaja(s))}</b><p>Quiere imprimir en esta PC. ¿La permites?</p></div>
+  return firewall() + E.solicitudes.map(s => `<div class="solicitud" role="alert"><div class="txt"><b>${esc(nombreCaja(s))}</b><p>Quiere imprimir en esta PC. ¿La permites?</p></div>
     <div class="acc"><button class="btn" data-a="cajas.rechazar" data-huella="${s.huella}">No permitir</button><button class="btn fuerte" data-a="cajas.permitir" data-huella="${s.huella}" data-ok="Caja permitida. Vuelve a imprimir desde el POS.">Permitir</button></div></div>`).join('');
 }
 

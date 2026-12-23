@@ -155,6 +155,55 @@ public sealed class AgenteCompletoTests : IAsyncLifetime
         Assert.True((await _http.GetAsync($"http://127.0.0.1:{otro}/status")).IsSuccessStatusCode);
     }
 
+    private async Task<JsonElement> AjustesAsync() => (await HacerAsync("estado")).GetProperty("datos").GetProperty("ajustes");
+
+    [Fact]
+    public async Task Encender_la_red_deja_todo_listo_con_un_solo_permiso()
+    {
+        Assert.False((await AjustesAsync()).GetProperty("faltaFirewall").GetBoolean()); // apagada no avisa nada
+
+        var r = await HacerAsync("ajustes.red", new { activo = true });
+        Assert.True(r.GetProperty("ok").GetBoolean(), r.ToString());
+        var a = r.GetProperty("datos").GetProperty("ajustes");
+        Assert.True(a.GetProperty("red").GetBoolean());
+        Assert.False(a.GetProperty("faltaFirewall").GetBoolean());
+        Assert.Equal(1, _entorno.VecesQuePidio);
+        Assert.True((await _http.GetAsync("/status")).IsSuccessStatusCode);
+
+        // El permiso es por puerto: cambiarlo con la red encendida lo vuelve a pedir.
+        var otro = Red.PuertoLibre();
+        Assert.True((await HacerAsync("ajustes.puerto", new { puerto = otro })).GetProperty("ok").GetBoolean());
+        Assert.Equal(2, _entorno.VecesQuePidio);
+        _entorno.DaPermiso = false;
+        Assert.False((await HacerAsync("ajustes.puerto", new { puerto = Red.PuertoLibre() })).GetProperty("ok").GetBoolean());
+        Assert.Equal(otro, _s.Load()!.PuertoEnRed);
+
+        await HacerAsync("ajustes.red", new { activo = false });
+        Assert.Null(_s.Load()!.PuertoEnRed);
+        Assert.Equal(1, _entorno.VecesQueAjusto); // al apagarla se retira la regla
+    }
+
+    [Fact]
+    public async Task Una_red_encendida_sin_Firewall_se_avisa_y_se_arregla_con_un_boton()
+    {
+        _s.Cambiar(s => s.Host = "+"); // así quedaron las PC con la 1.6
+        Assert.True((await AjustesAsync()).GetProperty("faltaFirewall").GetBoolean());
+        var r = await HacerAsync("red.permitir");
+        Assert.True(r.GetProperty("ok").GetBoolean(), r.ToString());
+        Assert.False((await AjustesAsync()).GetProperty("faltaFirewall").GetBoolean());
+        Assert.Equal("+", _s.Load()!.Host);
+    }
+
+    [Theory]
+    [InlineData("192.168.1.20", true)]
+    [InlineData("10.0.0.5", true)]
+    [InlineData("172.31.0.1", true)]
+    [InlineData("172.32.0.1", false)]
+    [InlineData("169.254.3.4", false)]
+    [InlineData("8.8.8.8", false)]
+    public void Solo_se_muestran_direcciones_del_local(string ip, bool si) =>
+        Assert.Equal(si, DireccionesDeRed.EsLocal(IPAddress.Parse(ip).GetAddressBytes()));
+
     [Fact]
     public async Task Si_la_persona_lo_detiene_no_se_levanta_solo()
     {

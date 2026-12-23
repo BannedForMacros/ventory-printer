@@ -79,6 +79,15 @@ Salida esperada:
 Autostart: ACTIVO (tarea elevada -> admin).
 ```
 
+## Celulares y tablets por wifi
+
+Encender **Ajustes → Imprimir desde tablets y otras PC** pide permiso de administrador una vez y con eso deja listo el permiso de red, el inicio con Windows y la regla del Firewall «VentoryPrint (red local)»: el puerto del agente, solo para equipos de la misma red.
+
+- La regla es por puerto y no por programa: el agente escucha por HTTP.sys, así que Windows nunca pregunta por el `.exe`.
+- Una PC que ya usaba la red con una versión anterior se arregla sola al abrir; si se abrió sin administrador, la ventana lo avisa con un botón.
+- Al apagar la opción se retira. `VentoryPrint.exe --autostart-status` dice cómo está.
+- Un antivirus con su propio firewall se configura aparte.
+
 ## Desinstalar
 
 Desde la UI, presiona **“Desactivar autostart”**. Si usaste el modo admin, también puedes ejecutar como administrador:

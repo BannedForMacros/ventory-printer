@@ -92,6 +92,31 @@ Comprobar "Vuelve a la versión anterior" ((Get-FileHash "$inst\VentoryPrint.exe
 Comprobar "Recuerda que esa versión falló" ((Get-Content "$datos\actualizacion.json" -Raw | ConvertFrom-Json).Fallidas -contains $VersionNueva)
 Comprobar "Y vuelve a imprimir sola" (EsperarHasta { (Estado).version -and (Estado).version -ne $VersionNueva } 100)
 
+Write-Host "== Celulares por wifi: red y Firewall =="
+Cerrar
+$instalado = "$inst\VentoryPrint.exe"; $regla = "VentoryPrint (red local)"
+function PonerHost($h) { $c = Get-Content "$datos\config.json" -Raw | ConvertFrom-Json; $c.Host = $h; $c | ConvertTo-Json -Depth 6 | Set-Content "$datos\config.json" }
+function Regla { Get-NetFirewallRule -DisplayName $regla -ErrorAction SilentlyContinue }
+function EstadoRed { $f = "$env:RUNNER_TEMP\red.txt"; Start-Process $instalado -ArgumentList "--autostart-status" -Wait -RedirectStandardOutput $f; Get-Content $f -Raw }
+PonerHost "+"
+Comprobar "Avisa que falta el Firewall" ((EstadoRed) -like "*Firewall: Falta*")
+$i = Start-Process $instalado -ArgumentList "--install-autostart-elevated", "--silencioso" -PassThru
+$sola = $i.WaitForExit(60000)
+Comprobar "Se prepara sin pedir otro clic" ($sola -and $i.ExitCode -eq 0)
+$r = @(Regla)
+Comprobar "Deja una sola regla, encendida y de entrada" ($r.Count -eq 1 -and $r[0].Enabled -eq "True" -and $r[0].Direction -eq "Inbound" -and $r[0].Action -eq "Allow")
+Comprobar "Solo el puerto 9111 y solo la red local" (($r[0] | Get-NetFirewallPortFilter).LocalPort -eq "9111" -and ($r[0] | Get-NetFirewallAddressFilter).RemoteAddress -eq "LocalSubnet")
+Comprobar "Y lo reconoce abierto" ((EstadoRed) -like "*Firewall: Abierto*")
+Remove-NetFirewallRule -DisplayName $regla
+Start-Process $instalado -ArgumentList "--autostart"
+Comprobar "Una PC que ya usaba la red se arregla sola al abrir" (EsperarHasta { Regla })
+$ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress
+Comprobar "Responde por la dirección de la red ($ip)" (EsperarHasta { try { (Invoke-RestMethod "http://${ip}:9111/status" -TimeoutSec 3).ok } catch { $false } })
+Cerrar
+PonerHost "127.0.0.1"
+Start-Process $instalado -ArgumentList "--autostart"
+Comprobar "Al apagar la red se retira la regla" (EsperarHasta { -not (Regla) })
+
 Cerrar
 Get-ChildItem "$env:LOCALAPPDATA\VentoryPrint\logs\*.log" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "---- $($_.Name)"; Get-Content $_ -Tail 60 }
 if ($fallas) { throw "$fallas comprobación(es) fallaron" }
